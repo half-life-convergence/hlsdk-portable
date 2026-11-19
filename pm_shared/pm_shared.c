@@ -48,6 +48,10 @@ playermove_t *pmove = NULL;
 
 // Ducking time
 #define TIME_TO_DUCK		0.4f
+
+// Half-Life: Convergence: VR flags the engine puts in usercmd_t.impact_index
+// (engine side VR_CMD_FLAGS in engine/client/vr/vr.h, keep in step)
+#define VR_CMDF_INSTANTDUCK	1 // finish a duck on the ground at once
 #define VEC_DUCK_HULL_MIN	-18
 #define VEC_DUCK_HULL_MAX	18
 #define VEC_DUCK_VIEW		12
@@ -2125,8 +2129,12 @@ void PM_Duck( void )
 
 			if( pmove->bInDuck )
 			{
-				// Finish ducking immediately if duck time is over or not on ground
-				if( ( (float)pmove->flDuckTime / 1000.0f <= ( 1.0f - TIME_TO_DUCK ) ) || ( pmove->onground == -1 ) )
+				// Finish ducking immediately if duck time is over or not on ground.
+				// Half-Life: Convergence: or right away in VR (the engine sets
+				// VR_CMDF_INSTANTDUCK in impact_index), where the 0.4 s wait
+				// after a crouch is felt in the headset as lag.
+				if( ( (float)pmove->flDuckTime / 1000.0f <= ( 1.0f - TIME_TO_DUCK ) ) || ( pmove->onground == -1 )
+					|| ( pmove->cmd.impact_index & VR_CMDF_INSTANTDUCK ) )
 				{
 					pmove->usehull = 1;
 					pmove->view_ofs[2] = VEC_DUCK_VIEW;
