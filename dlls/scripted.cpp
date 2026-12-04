@@ -1162,6 +1162,11 @@ BOOL CScriptedSentence::StartSentence( CBaseToggle *pTarget )
 			radius = 4096;	// Always find the player
 
 		pListener = UTIL_FindEntityGeneric( STRING( m_iszListener ), pTarget->pev->origin, radius );
+
+		// VR: lines meant for a notarget player (the VR main menu's background
+		// map) are said to nobody in particular, the speaker doesn't turn to him
+		if( pListener && pListener->IsPlayer() && FBitSet( pListener->pev->flags, FL_NOTARGET ) )
+			pListener = NULL;
 	}
 #if SPEAKABLE_TARGETS
 	pTarget->PlayScriptedSentence( STRING( m_iszSentence ), m_flDuration,  m_flVolume, m_flAttenuation, bConcurrent, pListener );

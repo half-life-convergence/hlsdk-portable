@@ -177,7 +177,8 @@ void CGMan::RunTask( Task_t *pTask )
 			SetBoneController( 0, yaw );
 		}
 		// look at player, but only if playing a "safe" idle animation
-		else if( m_hPlayer != 0 && pev->sequence == 0 )
+		// (VR: not a notarget player, the VR main menu's background map)
+		else if( m_hPlayer != 0 && pev->sequence == 0 && !FBitSet( m_hPlayer->pev->flags, FL_NOTARGET ) )
 		{
 			float yaw = VecToYaw( m_hPlayer->pev->origin - pev->origin ) - pev->angles.y;
 

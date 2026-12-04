@@ -480,6 +480,10 @@ void CTalkMonster::RunTask( Task_t *pTask )
 			// Get edict for one player
 			pPlayer = g_engfuncs.pfnPEntityOfEntIndex( 1 );
 
+			// VR: a notarget player (the VR main menu's background map) isn't noticed at all
+			if( pPlayer && FBitSet( pPlayer->v.flags, FL_NOTARGET ) )
+				pPlayer = NULL;
+
 			if( pPlayer )
 			{
 				IdleHeadTurn( pPlayer->v.origin );
@@ -521,6 +525,10 @@ void CTalkMonster::RunTask( Task_t *pTask )
 		{
 			// Get edict for one player
 			pPlayer = g_engfuncs.pfnPEntityOfEntIndex( 1 );
+
+			// VR: a notarget player (the VR main menu's background map) isn't noticed at all
+			if( pPlayer && FBitSet( pPlayer->v.flags, FL_NOTARGET ) )
+				pPlayer = NULL;
 
 			if( pPlayer )
 			{
@@ -793,6 +801,11 @@ CBaseEntity *CTalkMonster::FindNearestFriend( BOOL fPlayer )
 		{
 			if( pFriend == this || !pFriend->IsAlive() || pFriend->pev->deadflag != DEAD_NO )
 				// don't talk to self or dead people
+				continue;
+
+			// VR: a notarget player (the VR main menu's background map) isn't
+			// noticed at all: no greeting, staring or idle remarks at him
+			if( fPlayer && FBitSet( pFriend->pev->flags, FL_NOTARGET ) )
 				continue;
 
 			CBaseMonster *pMonster = pFriend->MyMonsterPointer();
