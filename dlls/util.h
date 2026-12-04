@@ -298,6 +298,9 @@ extern Vector		UTIL_GetAimVector		(edict_t* pent, float flSpeed);
 extern int			UTIL_PointContents		(const Vector &vec);
 
 extern int			UTIL_IsMasterTriggered	(string_t sMaster, CBaseEntity *pActivator);
+// VR: the map runs as the main menu's scene (map_background), where nothing
+// may react to the player: triggers ignore its touch (FL_NOTARGET covers monsters)
+extern BOOL			UTIL_MenuScene( void );
 extern void			UTIL_BloodStream( const Vector &origin, const Vector &direction, int color, int amount );
 extern void			UTIL_BloodDrips( const Vector &origin, const Vector &direction, int color, int amount );
 extern Vector		UTIL_RandomBloodVector( void );

@@ -1052,6 +1052,17 @@ Vector UTIL_GetAimVector( edict_t *pent, float flSpeed )
 	return tmp;
 }
 
+BOOL UTIL_MenuScene( void )
+{
+	// the engine's read-only cvar, set while a background map runs; a pointer,
+	// so touches don't look it up by name every frame
+	static cvar_t *sv_background;
+
+	if( !sv_background )
+		sv_background = CVAR_GET_POINTER( "sv_background" );
+	return sv_background && sv_background->value != 0.0f;
+}
+
 int UTIL_IsMasterTriggered( string_t sMaster, CBaseEntity *pActivator )
 {
 	if( sMaster )

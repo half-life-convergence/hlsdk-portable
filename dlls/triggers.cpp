@@ -1098,6 +1098,11 @@ void CBaseTrigger::MultiTouch( CBaseEntity *pOther )
 
 	pevToucher = pOther->pev;
 
+	// VR: in the main menu's scene the player is a spectator (c1a0's lobby
+	// spot stands in the trigger that has Barney greet Gordon)
+	if( FBitSet( pevToucher->flags, FL_CLIENT ) && UTIL_MenuScene() )
+		return;
+
 	// Only touch clients, monsters, or pushables (depending on flags)
 	if( ( ( pevToucher->flags & FL_CLIENT ) && !( pev->spawnflags & SF_TRIGGER_NOCLIENTS ) ) ||
 		 ( ( pevToucher->flags & FL_MONSTER ) && (pev->spawnflags & SF_TRIGGER_ALLOWMONSTERS ) ) ||
@@ -1503,7 +1508,7 @@ void CChangeLevel::ChangeLevelNow( CBaseEntity *pActivator )
 //
 void CChangeLevel::TouchChangeLevel( CBaseEntity *pOther )
 {
-	if( !pOther->IsPlayer() )
+	if( !pOther->IsPlayer() || UTIL_MenuScene() )
 		return;
 
 	ChangeLevelNow( pOther );
@@ -1845,6 +1850,9 @@ void CBaseTrigger::TeleportTouch( CBaseEntity *pOther )
 	if( !FBitSet( pevToucher->flags, FL_CLIENT | FL_MONSTER ) )
 		return;
 
+	if( FBitSet( pevToucher->flags, FL_CLIENT ) && UTIL_MenuScene() )
+		return;
+
 	if( !UTIL_IsMasterTriggered( m_sMaster, pOther ) )
 		return;
  	
@@ -1938,7 +1946,7 @@ void CTriggerSave::SaveTouch( CBaseEntity *pOther )
 		return;
 
 	// Only save on clients
-	if( !pOther->IsPlayer() )
+	if( !pOther->IsPlayer() || UTIL_MenuScene() )
 		return;
 
 	SetTouch( NULL );
