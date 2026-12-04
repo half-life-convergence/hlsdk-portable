@@ -301,6 +301,9 @@ extern int			UTIL_IsMasterTriggered	(string_t sMaster, CBaseEntity *pActivator);
 // VR: the map runs as the main menu's scene (map_background), where nothing
 // may react to the player: triggers ignore its touch (FL_NOTARGET covers monsters)
 extern BOOL			UTIL_MenuScene( void );
+// ... and the scene's targets that must not fire there (the engine's
+// vr_mainmenu_block, from its scene table): FireTargets skips them
+extern BOOL			UTIL_MenuSceneBlocks( const char *targetName );
 extern void			UTIL_BloodStream( const Vector &origin, const Vector &direction, int color, int amount );
 extern void			UTIL_BloodDrips( const Vector &origin, const Vector &direction, int color, int amount );
 extern Vector		UTIL_RandomBloodVector( void );

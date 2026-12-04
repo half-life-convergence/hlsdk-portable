@@ -187,6 +187,13 @@ void FireTargets( const char *targetName, CBaseEntity *pActivator, CBaseEntity *
 	if( !targetName )
 		return;
 
+	// VR: things done for Gordon arriving don't happen in the menu's scene
+	if( UTIL_MenuSceneBlocks( targetName ) )
+	{
+		ALERT( at_aiconsole, "Not firing: (%s), blocked in the menu scene\n", targetName );
+		return;
+	}
+
 	ALERT( at_aiconsole, "Firing: (%s)\n", targetName );
 
 	for( ; ; )

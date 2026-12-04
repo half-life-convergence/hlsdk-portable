@@ -1063,6 +1063,36 @@ BOOL UTIL_MenuScene( void )
 	return sv_background && sv_background->value != 0.0f;
 }
 
+BOOL UTIL_MenuSceneBlocks( const char *targetName )
+{
+	static cvar_t *vr_mainmenu_block;
+	const char *p, *start;
+	size_t len;
+
+	if( !targetName || !*targetName || !UTIL_MenuScene() )
+		return FALSE;
+
+	if( !vr_mainmenu_block )
+		vr_mainmenu_block = CVAR_GET_POINTER( "vr_mainmenu_block" );
+	if( !vr_mainmenu_block || !vr_mainmenu_block->string )
+		return FALSE;
+
+	// space separated names, compared in place (targetnames match exactly,
+	// like FIND_ENTITY_BY_TARGETNAME)
+	len = strlen( targetName );
+	for( p = vr_mainmenu_block->string; *p; )
+	{
+		while( *p == ' ' )
+			p++;
+		start = p;
+		while( *p && *p != ' ' )
+			p++;
+		if( (size_t)( p - start ) == len && !strncmp( start, targetName, len ))
+			return TRUE;
+	}
+	return FALSE;
+}
+
 int UTIL_IsMasterTriggered( string_t sMaster, CBaseEntity *pActivator )
 {
 	if( sMaster )
