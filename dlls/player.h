@@ -282,6 +282,7 @@ public:
 	void WaterMove( void );
 	void EXPORT PlayerDeathThink( void );
 	void PlayerUse( void );
+	void VR_TouchWorld( void ); // VR: press buttons by touching them, turn wheels with a free hand
 
 	void CheckSuitUpdate();
 	void SetSuitUpdate( const char *name, int fgroup, int iNoRepeat );
