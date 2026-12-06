@@ -54,6 +54,7 @@ playermove_t *pmove = NULL;
 #define VR_CMDF_INSTANTDUCK	1 // finish a duck on the ground at once
 #define VR_CMDF_GRABLADDERS	2 // ladders hold the player only while a hand grips one (no walking onto them)
 #define VR_CMDF_CLIMB		4 // a hand grips a ladder: impact_position is the climb move, see PM_ClimbMove
+#define VR_CMDF_LEVELSWIM	8 // swimming ignores the command's pitch: forward/side are level, upmove is up (see PM_WaterMove)
 #define VEC_DUCK_HULL_MIN	-18
 #define VEC_DUCK_HULL_MAX	18
 #define VEC_DUCK_VIEW		12
@@ -1420,6 +1421,31 @@ void PM_AirAccelerate( vec3_t wishdir, float wishspeed, float accel )
 
 /*
 ===================
+PM_SwimAxes
+
+Half-Life: Convergence: the axes forwardmove and sidemove swim along. In
+VR (VR_CMDF_LEVELSWIM) they're level, turned by the command's yaw only;
+otherwise the view's own, pitch and all.
+===================
+*/
+static void PM_SwimAxes( vec3_t forward, vec3_t right )
+{
+	vec3_t angles;
+
+	if( !( pmove->cmd.impact_index & VR_CMDF_LEVELSWIM ))
+	{
+		VectorCopy( pmove->forward, forward );
+		VectorCopy( pmove->right, right );
+		return;
+	}
+
+	angles[0] = angles[2] = 0.0f;
+	angles[1] = pmove->angles[1];
+	AngleVectors( angles, forward, right, NULL );
+}
+
+/*
+===================
 PM_WaterMove
 
 ===================
@@ -1435,12 +1461,17 @@ void PM_WaterMove( void )
 	pmtrace_t trace;
 
 	float speed, newspeed, addspeed, accelspeed;
+	vec3_t forward, right;
 
 //
 // user intentions
 //
+	// VR: the command's angles are the right hand's aim, so its pitch would
+	// swim where the gun points. The engine puts where the head looks into
+	// level forward/side moves plus upmove instead.
+	PM_SwimAxes( forward, right );
 	for( i = 0; i < 3; i++ )
-		wishvel[i] = pmove->forward[i] * pmove->cmd.forwardmove + pmove->right[i] * pmove->cmd.sidemove;
+		wishvel[i] = forward[i] * pmove->cmd.forwardmove + right[i] * pmove->cmd.sidemove;
 
 	// Sinking after no other movement occurs
 	if( !pmove->cmd.forwardmove && !pmove->cmd.sidemove && !pmove->cmd.upmove )
@@ -2791,6 +2822,17 @@ void PM_CheckWaterJump( void )
 	flatforward[0] = pmove->forward[0];
 	flatforward[1] = pmove->forward[1];
 	flatforward[2] = 0;
+
+	// VR: forward is the gun's aim; look for the edge where the player swims
+	if(( pmove->cmd.impact_index & VR_CMDF_LEVELSWIM ) && ( pmove->cmd.forwardmove || pmove->cmd.sidemove ))
+	{
+		vec3_t forward, right;
+		int i;
+
+		PM_SwimAxes( forward, right );
+		for( i = 0; i < 2; i++ )
+			flatforward[i] = forward[i] * pmove->cmd.forwardmove + right[i] * pmove->cmd.sidemove;
+	}
 	VectorNormalize( flatforward );
 
 	// Are we backing into water from steps or something?  If so, don't pop forward
