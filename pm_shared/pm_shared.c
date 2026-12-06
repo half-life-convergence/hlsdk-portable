@@ -2586,27 +2586,44 @@ view (in VR: the gun) points, at the original speed, with no view punch.
 */
 #define JUMP_SPEED		268.3282f	// sqrt( 2 * 800 * 45 ), the normal jump
 #define LONGJUMP_UPSPEED	299.3326f	// sqrt( 2 * 800 * 56 ), the long jump
-#define LONGJUMP_WINDOW		0.12f	// seconds after takeoff a second press still counts: short, so the
-					// boost comes right after takeoff and doesn't feel like a second jump
+#define LONGJUMP_WINDOW		0.25f	// seconds after takeoff a second press still counts: a double tap on a
+					// controller button (press, release, press) takes 0.15-0.25 s, and 0.12
+					// was too short to hit; the jump's apex is at 0.34 s
+
+// -dev 2 logs why a second press didn't long-jump, from the server only
+// (the client's prediction replays the same commands many times)
+#define PM_LongJumpRefused( ... ) do { if( pmove->server ) pmove->Con_DPrintf( "long jump refused: " __VA_ARGS__ ); } while( 0 )
 
 static void PM_TryLongJump( void )
 {
-	float speed, gravity;
+	float speed, gravity, since;
 	int i;
 
 	if( atoi( pmove->PM_Info_ValueForKey( pmove->physinfo, "slj" )) != 1 )
+	{
+		PM_LongJumpRefused( "no long jump module\n" );
 		return;
+	}
 
 	if( pmove->movetype != MOVETYPE_WALK || pmove->waterlevel >= 2 )
 		return;
 
 	gravity = pmove->movevars->gravity * ( pmove->gravity ? pmove->gravity : 1.0f );
 	if( pmove->velocity[2] > JUMP_SPEED + 1.0f || pmove->velocity[2] < JUMP_SPEED - gravity * LONGJUMP_WINDOW )
-		return; // not just after a jump
+	{
+		// not just after a jump (or falling, or pushed up)
+		since = gravity > 0.0f ? ( JUMP_SPEED - pmove->velocity[2] ) / gravity : 0.0f;
+		PM_LongJumpRefused( "vertical speed %.0f, about %.2f s after takeoff (window %.2f s)\n", pmove->velocity[2], since, LONGJUMP_WINDOW );
+		return;
+	}
 
 	speed = sqrt( pmove->velocity[0] * pmove->velocity[0] + pmove->velocity[1] * pmove->velocity[1] );
 	if( speed <= 50.0f || speed >= PLAYER_LONGJUMP_SPEED )
-		return; // standing still (the original's check), or already long-jumping
+	{
+		// standing still (the original's check), or already long-jumping
+		PM_LongJumpRefused( "horizontal speed %.0f (needs 50 to %.0f)\n", speed, (float)PLAYER_LONGJUMP_SPEED );
+		return;
+	}
 
 	for( i = 0; i < 2; i++ )
 		pmove->velocity[i] = pmove->velocity[i] / speed * PLAYER_LONGJUMP_SPEED * 1.6f;
