@@ -1671,6 +1671,12 @@ the vr_touch_* cvar values (see VR_PublishTouch in the engine).
   the hand keeps going round (it's used continuously, like holding the
   use key, so its own direction rules apply), a one-shot wheel fires
   once it's been turned VR_WHEEL_TURN degrees.
+- Health and HEV chargers (func_healthcharger, func_recharge) charge
+  while a free hand rests on them, like Half-Life: Alyx's stations: the
+  hand's touch point within VR_CHARGE_REACH of one uses it every frame,
+  as holding the use key does, and the charger keeps its own rate,
+  sounds and deny noise. Each point of health or armour gained buzzes
+  that hand softly.
 
 The use key keeps working. Singleplayer only (the cvar channel needs the
 client in this process). Only the values of the cvars are read and the
@@ -1685,6 +1691,7 @@ haptic one is only added to, so nothing is allocated per frame.
 #define VR_WHEEL_BREAK   12.0f  // ... and lets go this far from it
 #define VR_WHEEL_STEP    3.0f   // degrees of turning per continuous use of a momentary wheel
 #define VR_WHEEL_TURN    45.0f  // degrees that fire a one-shot wheel
+#define VR_CHARGE_REACH  3.0f   // a free hand's touch point this close to a charger charges
 
 static struct
 {
@@ -1694,6 +1701,7 @@ static struct
 	float   wheel_turned[2]; // degrees turned since the last use (momentary) or since taking hold (one-shot)
 	BOOL    wheel_fired[2]; // a one-shot wheel fired for this hold
 	BOOL    grip_was_down[2];
+	float   last_health, last_armor; // for the charger's buzz
 } g_vrtouch;
 
 static float VR_BoxDistance( const Vector &p, const Vector &mins, const Vector &maxs )
@@ -1711,6 +1719,11 @@ static BOOL VR_IsWheel( CBaseEntity *ent )
 		return TRUE;
 	// a momentary_rot_button with the door flag is a door, not a wheel
 	return FClassnameIs( ent->pev, "momentary_rot_button" ) && ( ent->ObjectCaps() & FCAP_CONTINUOUS_USE );
+}
+
+static BOOL VR_IsCharger( CBaseEntity *ent )
+{
+	return FClassnameIs( ent->pev, "func_healthcharger" ) || FClassnameIs( ent->pev, "func_recharge" );
 }
 
 // the hand's angle around a wheel's axis, in degrees; FALSE at the axis itself
@@ -1748,6 +1761,8 @@ void CBasePlayer::VR_TouchWorld( void )
 	CBaseEntity *nearby[32];
 	int count = 0, flags;
 	CBaseEntity *ent = NULL;
+	CBaseEntity *charger = NULL; // used this frame, so two hands on it use it once
+	int charging = 0; // the hands on a charger, as haptic bits
 
 	if( !flags_cvar )
 	{
@@ -1763,6 +1778,8 @@ void CBasePlayer::VR_TouchWorld( void )
 	flags = flags_cvar ? (int)flags_cvar->value : 0;
 	if( !flags || gpGlobals->maxClients != 1 || !IsAlive() || !points[0][0] || !points[1][2] )
 	{
+		g_vrtouch.last_health = pev->health;
+		g_vrtouch.last_armor = pev->armorvalue;
 		for( int h = 0; h < 2; h++ )
 		{
 			g_vrtouch.pressed[h] = NULL;
@@ -1775,7 +1792,7 @@ void CBasePlayer::VR_TouchWorld( void )
 	// the buttons and wheels within reach
 	while(( ent = UTIL_FindEntityInSphere( ent, pev->origin, VR_TOUCH_SEARCH )) != NULL && count < (int)( sizeof( nearby ) / sizeof( nearby[0] )))
 	{
-		if( FClassnameIs( ent->pev, "func_button" ) || VR_IsWheel( ent ))
+		if( FClassnameIs( ent->pev, "func_button" ) || VR_IsWheel( ent ) || VR_IsCharger( ent ))
 			nearby[count++] = ent;
 	}
 
@@ -1854,6 +1871,28 @@ void CBasePlayer::VR_TouchWorld( void )
 		}
 		g_vrtouch.grip_was_down[h] = grip;
 
+		// chargers: a free hand resting on one charges, as long as it stays
+		if( !g_vrtouch.wheel[h] && ( flags & ( 16 << h )))
+		{
+			int i;
+
+			for( i = 0; i < count; i++ )
+			{
+				if( VR_IsCharger( nearby[i] ) && VR_BoxDistance( p, nearby[i]->pev->absmin, nearby[i]->pev->absmax ) <= VR_CHARGE_REACH )
+					break;
+			}
+			if( i < count )
+			{
+				if( charger != nearby[i] )
+				{
+					charger = nearby[i];
+					charger->Use( this, this, USE_SET, 1 );
+				}
+				charging |= 4 << h;
+				continue; // a hand on a charger presses no buttons
+			}
+		}
+
 		// buttons: pressed when the point reaches in, once until it leaves
 		if( g_vrtouch.pressed[h] )
 		{
@@ -1866,7 +1905,7 @@ void CBasePlayer::VR_TouchWorld( void )
 
 		for( int i = 0; i < count; i++ )
 		{
-			if( !VR_IsWheel( nearby[i] ) && VR_BoxDistance( p, nearby[i]->pev->absmin, nearby[i]->pev->absmax ) <= VR_TOUCH_MARGIN )
+			if( !VR_IsWheel( nearby[i] ) && !VR_IsCharger( nearby[i] ) && VR_BoxDistance( p, nearby[i]->pev->absmin, nearby[i]->pev->absmax ) <= VR_TOUCH_MARGIN )
 			{
 				button = nearby[i];
 				break;
@@ -1885,6 +1924,12 @@ void CBasePlayer::VR_TouchWorld( void )
 				haptic->value = (float)((int)haptic->value | ( 1 << h ));
 		}
 	}
+
+	// a soft pulse in the charging hands for each tick that charged
+	if( charging && haptic && ( pev->health > g_vrtouch.last_health || pev->armorvalue > g_vrtouch.last_armor ))
+		haptic->value = (float)((int)haptic->value | charging );
+	g_vrtouch.last_health = pev->health;
+	g_vrtouch.last_armor = pev->armorvalue;
 }
 
 void CBasePlayer::Jump()
