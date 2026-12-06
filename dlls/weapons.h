@@ -27,6 +27,12 @@ class CBasePlayer;
 // hl_weapons.cpp (client prediction).
 BOOL VR_ReloadAllowed( CBasePlayer *pPlayer );
 
+// Half-Life: Convergence VR: with the engine's vr_melee on and the weapon in
+// the tracked hand, the crowbar hits what it's swung into (CCrowbar::VR_Melee)
+// and the trigger doesn't swing it. Defined in weapons.cpp (server) and
+// hl_weapons.cpp (client prediction).
+BOOL VR_PhysicalMelee( void );
+
 // The engine sends this impulse when the weapon hand's reload button
 // drops the magazine (CBasePlayerWeapon::VR_EjectMagazine, server only).
 #define VR_IMPULSE_EJECT 210
@@ -518,6 +524,8 @@ public:
 	int Swing( int fFirst );
 	BOOL Deploy( void );
 	void Holster( int skiplocal = 0 );
+	void ItemPostFrame( void );
+	void VR_Melee( void ); // VR: hit what the crowbar is swung into (server only)
 #if CROWBAR_IDLE_ANIM
 	void WeaponIdle();
 #endif

@@ -146,6 +146,19 @@ void CBaseEntity::Killed( entvars_t *pevAttacker, int iGib )
 CBasePlayerWeapon::DefaultReload
 =====================
 */
+BOOL VR_PhysicalMelee( void )
+{
+	static cvar_t *vr_aim_active, *vr_melee;
+
+	if( !vr_melee )
+	{
+		vr_aim_active = gEngfuncs.pfnGetCvarPointer( "vr_aim_active" );
+		vr_melee = gEngfuncs.pfnGetCvarPointer( "vr_melee" );
+	}
+
+	return vr_aim_active && vr_melee && vr_aim_active->value && vr_melee->value && gEngfuncs.GetMaxClients() == 1;
+}
+
 BOOL VR_ReloadAllowed( CBasePlayer *pPlayer )
 {
 	static cvar_t *vr_aim_active, *vr_manualreload;

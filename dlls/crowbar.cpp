@@ -155,6 +155,10 @@ void FindHullIntersection( const Vector &vecSrc, TraceResult &tr, float *mins, f
 
 void CCrowbar::PrimaryAttack()
 {
+	// VR: the crowbar is swung by hand instead (VR_Melee)
+	if( VR_PhysicalMelee() )
+		return;
+
 	if( !Swing( 1 ) )
 	{
 #if !CLIENT_DLL
@@ -348,6 +352,199 @@ int CCrowbar::Swing( int fFirst )
 #endif
 	return fDidHit;
 }
+
+void CCrowbar::ItemPostFrame( void )
+{
+#if !CLIENT_DLL
+	VR_Melee();
+#endif
+	CBasePlayerWeapon::ItemPostFrame();
+}
+
+/*
+=====================
+CCrowbar::VR_Melee
+
+Half-Life: Convergence VR: the crowbar hits what it's swung into, like
+Half-Life: Alyx's melee. The engine's client, in this process, publishes
+the end of the held weapon where the controller really holds it (not the
+drawn one, which is kept out of walls) relative to the player origin, and
+how fast it moves in the play space, as the vr_melee_* cvar values (see
+VR_PublishTouch in the engine). Each server frame, while the head moves
+faster than vr_melee_speed:
+
+- the head's path since the last frame is traced, as long as the drawn
+  grip can see the point it hit (nothing is hit through a wall);
+- otherwise the shaft, from the drawn grip to the head.
+
+A hit does the original swing's damage (DMG_CLUB, so crowbar-only
+breakables break) scaled by how fast the head moved, VR_MELEE_MIN_SCALE
+to VR_MELEE_MAX_SCALE of it, pushed along the swing, with the original
+sounds and the dent right away (the original waits for its animation).
+The same thing can't be hit again for VR_MELEE_SAME_DELAY, anything else
+for VR_MELEE_OTHER_DELAY. The right controller gets a hard knock.
+Singleplayer only; only the cvar values are read and the haptic one is
+only added to, so nothing is allocated.
+=====================
+*/
+#if !CLIENT_DLL
+#define VR_MELEE_POINT       64    // vr_touch_flags: the vr_melee_* point is valid
+#define VR_MELEE_KNOCK       32    // vr_touch_haptic: a hard knock in the right hand
+#define VR_MELEE_FULL_SPEED  4.0f  // metres a second of the head that does the original swing's damage
+#define VR_MELEE_MIN_SCALE   0.5f
+#define VR_MELEE_MAX_SCALE   1.5f
+#define VR_MELEE_SAME_DELAY  0.4f  // seconds before the thing just hit can be hit again
+#define VR_MELEE_OTHER_DELAY 0.15f // ... or anything else
+#define VR_MELEE_MAX_STEP    0.1f  // a longer gap between frames starts over (no path to trace)
+#define VR_MELEE_SEE_SLACK   2.0f  // the grip's line to a hit may stop this short of it
+
+static struct
+{
+	Vector  prev; // the head relative to the player, last frame
+	float   prev_time;
+	BOOL    prev_valid;
+	EHANDLE last_hit;
+	float   last_hit_time;
+} g_vrmelee;
+
+void CCrowbar::VR_Melee( void )
+{
+	static cvar_t *flags_cvar, *haptic, *speed_cvar, *min_speed, *point[3];
+	TraceResult tr, check;
+	Vector ofs, prev, head, from, grip, start, end, dir;
+	edict_t *ignore;
+	CBaseEntity *pEntity;
+	float dt, speed, scale, flVol = 1.0f;
+	BOOL fHitWorld = TRUE, shaft = FALSE;
+
+	if( !flags_cvar )
+	{
+		flags_cvar = CVAR_GET_POINTER( "vr_touch_flags" );
+		haptic = CVAR_GET_POINTER( "vr_touch_haptic" );
+		speed_cvar = CVAR_GET_POINTER( "vr_melee_v" );
+		min_speed = CVAR_GET_POINTER( "vr_melee_speed" );
+		point[0] = CVAR_GET_POINTER( "vr_melee_x" );
+		point[1] = CVAR_GET_POINTER( "vr_melee_y" );
+		point[2] = CVAR_GET_POINTER( "vr_melee_z" );
+	}
+
+	if( !flags_cvar || !speed_cvar || !point[0] || !point[1] || !point[2] || !m_pPlayer || !m_pPlayer->IsAlive()
+		|| !( (int)flags_cvar->value & VR_MELEE_POINT ) || !VR_PhysicalMelee() )
+	{
+		g_vrmelee.prev_valid = FALSE;
+		return;
+	}
+
+	dt = gpGlobals->time - g_vrmelee.prev_time;
+	if( g_vrmelee.prev_valid && dt <= 0.0f )
+		return; // no time has passed (paused)
+
+	ofs = Vector( point[0]->value, point[1]->value, point[2]->value );
+	prev = g_vrmelee.prev;
+	g_vrmelee.prev = ofs;
+	g_vrmelee.prev_time = gpGlobals->time;
+	if( !g_vrmelee.prev_valid || dt > VR_MELEE_MAX_STEP )
+	{
+		g_vrmelee.prev_valid = TRUE;
+		return;
+	}
+
+	speed = speed_cvar->value;
+	if( speed < ( min_speed ? min_speed->value : 2.0f ))
+		return;
+
+	ignore = ENT( m_pPlayer->pev );
+	head = m_pPlayer->pev->origin + ofs;
+	from = m_pPlayer->pev->origin + prev;
+	grip = m_pPlayer->GetGunPosition();
+
+	// the head's path since the last frame, if the grip can reach what it hit
+	start = from;
+	end = head;
+	UTIL_TraceLine( start, end, dont_ignore_monsters, ignore, &tr );
+	if( tr.fStartSolid || tr.fAllSolid )
+	{
+		tr.flFraction = 1.0f;
+	}
+	else if( tr.flFraction < 1.0f )
+	{
+		UTIL_TraceLine( grip, tr.vecEndPos, dont_ignore_monsters, ignore, &check );
+		if( check.flFraction < 1.0f && ( check.pHit != tr.pHit || ( check.vecEndPos - tr.vecEndPos ).Length() > VR_MELEE_SEE_SLACK ))
+			tr.flFraction = 1.0f;
+	}
+
+	// or the shaft
+	if( tr.flFraction >= 1.0f )
+	{
+		shaft = TRUE;
+		start = grip;
+		end = head;
+		UTIL_TraceLine( start, end, dont_ignore_monsters, ignore, &tr );
+		if( tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f )
+			return;
+	}
+
+	pEntity = CBaseEntity::Instance( tr.pHit );
+	if( !pEntity )
+		return;
+
+	if( gpGlobals->time < g_vrmelee.last_hit_time + ( (CBaseEntity *)g_vrmelee.last_hit == pEntity ? VR_MELEE_SAME_DELAY : VR_MELEE_OTHER_DELAY ))
+		return;
+	g_vrmelee.last_hit = pEntity;
+	g_vrmelee.last_hit_time = gpGlobals->time;
+
+	dir = head - from;
+	if( dir.Length() < 0.01f )
+		dir = end - start;
+	dir = dir.Normalize();
+	scale = Q_min( VR_MELEE_MAX_SCALE, Q_max( VR_MELEE_MIN_SCALE, speed / VR_MELEE_FULL_SPEED ));
+
+	ALERT( at_aiconsole, "VR: crowbar hit %s at %.1f m/s (%s), %.1f damage\n", STRING( pEntity->pev->classname ), speed,
+		shaft ? "shaft" : "swing", gSkillData.plrDmgCrowbar * scale );
+
+	if( haptic )
+		haptic->value = (float)( (int)haptic->value | VR_MELEE_KNOCK );
+	m_pPlayer->SetAnimation( PLAYER_ATTACK1 );
+
+	ClearMultiDamage();
+	pEntity->TraceAttack( m_pPlayer->pev, gSkillData.plrDmgCrowbar * scale, dir, &tr, DMG_CLUB );
+	ApplyMultiDamage( m_pPlayer->pev, m_pPlayer->pev );
+
+	if( pEntity->Classify() != CLASS_NONE && pEntity->Classify() != CLASS_MACHINE )
+	{
+		// thwack or smack
+		switch( RANDOM_LONG( 0, 2 ) )
+		{
+		case 0:
+			EMIT_SOUND( ENT( m_pPlayer->pev ), CHAN_ITEM, "weapons/cbar_hitbod1.wav", 1.0f, ATTN_NORM );
+			break;
+		case 1:
+			EMIT_SOUND( ENT( m_pPlayer->pev ), CHAN_ITEM, "weapons/cbar_hitbod2.wav", 1.0f, ATTN_NORM );
+			break;
+		case 2:
+			EMIT_SOUND( ENT( m_pPlayer->pev ), CHAN_ITEM, "weapons/cbar_hitbod3.wav", 1.0f, ATTN_NORM );
+			break;
+		}
+		m_pPlayer->m_iWeaponVolume = CROWBAR_BODYHIT_VOLUME;
+		if( !pEntity->IsAlive() )
+			return;
+		flVol = 0.1f;
+		fHitWorld = FALSE;
+	}
+
+	if( fHitWorld )
+	{
+		// the surface's own sound, the strike and the dent
+		float fvolbar = TEXTURETYPE_PlaySound( &tr, start, start + ( end - start ) * 2.0f, BULLET_PLAYER_CROWBAR );
+
+		EMIT_SOUND_DYN( ENT( m_pPlayer->pev ), CHAN_ITEM, RANDOM_LONG( 0, 1 ) ? "weapons/cbar_hit2.wav" : "weapons/cbar_hit1.wav",
+			fvolbar, ATTN_NORM, 0, 98 + RANDOM_LONG( 0, 3 ));
+		DecalGunshot( &tr, BULLET_PLAYER_CROWBAR );
+	}
+
+	m_pPlayer->m_iWeaponVolume = (int)( flVol * CROWBAR_WALLHIT_VOLUME );
+}
+#endif
 
 #if CROWBAR_IDLE_ANIM
 void CCrowbar::WeaponIdle( void )

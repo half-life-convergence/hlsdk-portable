@@ -993,6 +993,19 @@ BOOL CBasePlayerWeapon::DefaultDeploy( const char *szViewModel, const char *szWe
 	return TRUE;
 }
 
+BOOL VR_PhysicalMelee( void )
+{
+	static cvar_t *vr_aim_active, *vr_melee;
+
+	if( !vr_melee )
+	{
+		vr_aim_active = CVAR_GET_POINTER( "vr_aim_active" );
+		vr_melee = CVAR_GET_POINTER( "vr_melee" );
+	}
+
+	return vr_aim_active && vr_melee && vr_aim_active->value && vr_melee->value && gpGlobals->maxClients == 1;
+}
+
 BOOL VR_ReloadAllowed( CBasePlayer *pPlayer )
 {
 	static cvar_t *vr_aim_active, *vr_manualreload;
