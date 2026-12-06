@@ -373,9 +373,19 @@ how fast it moves in the play space, as the vr_melee_* cvar values (see
 VR_PublishTouch in the engine). Each server frame, while the head moves
 faster than vr_melee_speed:
 
-- the head's path since the last frame is traced, as long as the drawn
-  grip can see the point it hit (nothing is hit through a wall);
+- a live monster within vr_melee_reach of the head's path since the last
+  frame or of the shaft (drawn grip to head) is hit first, as long as the
+  grip can see it: headcrabs on the floor and zombies a little further
+  than they look are hard to meet exactly in VR;
+- otherwise the head's path is traced, as long as the drawn grip can see
+  the point it hit (nothing is hit through a wall);
 - otherwise the shaft, from the drawn grip to the head.
+
+A wall (anything made of brushes, breakables too) needs a real blow: the
+head has to drive into its surface at VR_MELEE_WALL_SPEED or faster, and
+after a wall hit, come back out of the wall (VR_MELEE_REARM_GAP clear)
+before it hits a wall again, so moving or scraping the crowbar against a
+wall does nothing.
 
 A hit does the original swing's damage (DMG_CLUB, so crowbar-only
 breakables break) scaled by how fast the head moved, VR_MELEE_MIN_SCALE
@@ -397,6 +407,11 @@ only added to, so nothing is allocated.
 #define VR_MELEE_OTHER_DELAY 0.15f // ... or anything else
 #define VR_MELEE_MAX_STEP    0.1f  // a longer gap between frames starts over (no path to trace)
 #define VR_MELEE_SEE_SLACK   2.0f  // the grip's line to a hit may stop this short of it
+#define VR_MELEE_WALL_SPEED  3.0f  // metres a second of the head into a wall's surface to hit it
+#define VR_MELEE_REARM_GAP   3.0f  // units the head has to be out of the wall before it hits a wall again
+#define VR_MELEE_REACH       8.0f  // vr_melee_reach's default
+#define VR_MELEE_SAMPLES     6     // points tried along the path and the shaft for monsters within reach
+#define VR_MELEE_MAX_NEAR    32    // monsters looked at around the swing
 
 static struct
 {
@@ -405,17 +420,111 @@ static struct
 	BOOL    prev_valid;
 	EHANDLE last_hit;
 	float   last_hit_time;
+	BOOL    wall_armed; // the head has been out of the walls since the last wall hit
 } g_vrmelee;
+
+// the head of a crowbar waved back and forth easily passes 6-8 m/s (it's far
+// out from the wrist), while a real swing measures 10-25
+
+// the point of an entity's box (shrunk by the unit the engine pads it with) nearest to p
+static float VR_MeleeBoxPoint( const Vector &p, CBaseEntity *e, Vector &nearest )
+{
+	for( int i = 0; i < 3; i++ )
+	{
+		float lo = e->pev->absmin[i] + 1.0f, hi = e->pev->absmax[i] - 1.0f;
+
+		if( lo > hi )
+			lo = hi = ( e->pev->absmin[i] + e->pev->absmax[i] ) * 0.5f;
+		nearest[i] = Q_min( hi, Q_max( lo, p[i] ));
+	}
+	return ( p - nearest ).Length();
+}
+
+/*
+VR_MeleeMonster: the live monster nearest to the head's path (from -> head)
+or the shaft (grip -> head), within reach, that the grip can see; tr is
+filled for its TraceAttack (a real line into it where one meets it, for the
+hitgroup and blood, else a generic hit on its box).
+*/
+static CBaseEntity *VR_MeleeMonster( CBasePlayer *player, const Vector &from, const Vector &head, const Vector &grip, float reach, TraceResult *tr )
+{
+	CBaseEntity *list[VR_MELEE_MAX_NEAR], *best = NULL;
+	Vector mins, maxs, at, nearest, best_at, best_point, dir;
+	TraceResult check;
+	float best_dist = reach;
+	int i, j, n;
+
+	if( reach <= 0.0f )
+		return NULL;
+
+	for( i = 0; i < 3; i++ )
+	{
+		mins[i] = Q_min( Q_min( from[i], head[i] ), grip[i] ) - reach;
+		maxs[i] = Q_max( Q_max( from[i], head[i] ), grip[i] ) + reach;
+	}
+	n = UTIL_EntitiesInBox( list, VR_MELEE_MAX_NEAR, mins, maxs, FL_MONSTER );
+
+	for( i = 0; i < n; i++ )
+	{
+		CBaseEntity *e = list[i];
+
+		if( e == player || !e->IsAlive() || e->pev->takedamage == DAMAGE_NO || e->IsBSPModel() )
+			continue;
+
+		for( j = 0; j <= VR_MELEE_SAMPLES * 2 + 1; j++ )
+		{
+			float t = (float)( j % ( VR_MELEE_SAMPLES + 1 )) / VR_MELEE_SAMPLES, d;
+
+			at = j <= VR_MELEE_SAMPLES ? from + ( head - from ) * t : grip + ( head - grip ) * t;
+			d = VR_MeleeBoxPoint( at, e, nearest );
+			if( d >= best_dist )
+				continue;
+
+			// the grip has to see it (the same monster in the way is fine)
+			UTIL_TraceLine( grip, nearest, dont_ignore_monsters, ENT( player->pev ), &check );
+			if( check.flFraction < 1.0f && check.pHit != e->edict() && ( check.vecEndPos - nearest ).Length() > VR_MELEE_SEE_SLACK )
+				continue;
+
+			best = e;
+			best_dist = d;
+			best_at = at;
+			best_point = nearest;
+		}
+	}
+
+	if( !best )
+		return NULL;
+
+	// a line from where the crowbar came nearest, into the monster
+	dir = best_point - best_at;
+	if( dir.Length() < 0.01f )
+		dir = best->Center() - best_at;
+	if( dir.Length() < 0.01f )
+		dir = head - grip;
+	dir = dir.Normalize();
+	UTIL_TraceLine( best_at - dir * 2.0f, best_point + dir * 8.0f, dont_ignore_monsters, ENT( player->pev ), tr );
+	if( tr->pHit != best->edict() || tr->fStartSolid || tr->fAllSolid )
+	{
+		memset( tr, 0, sizeof( *tr ));
+		tr->flFraction = 0.5f;
+		tr->vecEndPos = best_point;
+		tr->vecPlaneNormal = -dir;
+		tr->pHit = best->edict();
+		tr->iHitgroup = HITGROUP_GENERIC;
+	}
+	return best;
+}
 
 void CCrowbar::VR_Melee( void )
 {
-	static cvar_t *flags_cvar, *haptic, *speed_cvar, *min_speed, *point[3];
+	static cvar_t *flags_cvar, *haptic, *speed_cvar, *min_speed, *reach_cvar, *point[3];
 	TraceResult tr, check;
 	Vector ofs, prev, head, from, grip, start, end, dir;
 	edict_t *ignore;
 	CBaseEntity *pEntity;
 	float dt, speed, scale, flVol = 1.0f;
-	BOOL fHitWorld = TRUE, shaft = FALSE;
+	BOOL fHitWorld = TRUE;
+	const char *how;
 
 	if( !flags_cvar )
 	{
@@ -423,6 +532,7 @@ void CCrowbar::VR_Melee( void )
 		haptic = CVAR_GET_POINTER( "vr_touch_haptic" );
 		speed_cvar = CVAR_GET_POINTER( "vr_melee_v" );
 		min_speed = CVAR_GET_POINTER( "vr_melee_speed" );
+		reach_cvar = CVAR_GET_POINTER( "vr_melee_reach" );
 		point[0] = CVAR_GET_POINTER( "vr_melee_x" );
 		point[1] = CVAR_GET_POINTER( "vr_melee_y" );
 		point[2] = CVAR_GET_POINTER( "vr_melee_z" );
@@ -444,6 +554,7 @@ void CCrowbar::VR_Melee( void )
 		g_vrmelee.prev_time = 0.0f;
 		g_vrmelee.last_hit = NULL;
 		g_vrmelee.last_hit_time = -VR_MELEE_SAME_DELAY;
+		g_vrmelee.wall_armed = FALSE;
 	}
 
 	dt = gpGlobals->time - g_vrmelee.prev_time;
@@ -461,15 +572,36 @@ void CCrowbar::VR_Melee( void )
 	}
 
 	speed = speed_cvar->value;
-	if( speed < ( min_speed ? min_speed->value : 2.0f ))
-		return;
-
 	ignore = ENT( m_pPlayer->pev );
 	head = m_pPlayer->pev->origin + ofs;
 	from = m_pPlayer->pev->origin + prev;
 	grip = m_pPlayer->GetGunPosition();
 
+	// wall hits re-arm once the head is clear of every wall (not just
+	// swinging slower: scraping along a wall stays fast)
+	dir = head - grip;
+	if( dir.Length() > 0.01f )
+	{
+		UTIL_TraceLine( grip, head + dir.Normalize() * VR_MELEE_REARM_GAP, ignore_monsters, ignore, &check );
+		if( !check.fStartSolid && !check.fAllSolid && check.flFraction >= 1.0f )
+			g_vrmelee.wall_armed = TRUE;
+	}
+
+	if( speed < ( min_speed ? min_speed->value : 2.0f ))
+		return;
+
+	// a monster within reach, first: it wins over the floor or wall the head also met
+	how = "reach";
+	start = grip;
+	pEntity = VR_MeleeMonster( m_pPlayer, from, head, grip, reach_cvar ? reach_cvar->value : VR_MELEE_REACH, &tr );
+	if( pEntity )
+	{
+		end = tr.vecEndPos;
+		goto hit;
+	}
+
 	// the head's path since the last frame, if the grip can reach what it hit
+	how = "swing";
 	start = from;
 	end = head;
 	UTIL_TraceLine( start, end, dont_ignore_monsters, ignore, &tr );
@@ -494,7 +626,7 @@ void CCrowbar::VR_Melee( void )
 	// or the shaft
 	if( tr.flFraction >= 1.0f )
 	{
-		shaft = TRUE;
+		how = "shaft";
 		start = grip;
 		end = head;
 		UTIL_TraceLine( start, end, dont_ignore_monsters, ignore, &tr );
@@ -506,10 +638,22 @@ void CCrowbar::VR_Melee( void )
 	if( !pEntity )
 		return;
 
+	// a wall takes a real blow into its surface, once per time out of the walls
+	if( pEntity->IsBSPModel() )
+	{
+		dir = head - from;
+		if( !g_vrmelee.wall_armed || dir.Length() < 0.01f
+			|| -DotProduct( dir.Normalize(), tr.vecPlaneNormal ) * speed < VR_MELEE_WALL_SPEED )
+			return;
+	}
+
+hit:
 	if( gpGlobals->time < g_vrmelee.last_hit_time + ( (CBaseEntity *)g_vrmelee.last_hit == pEntity ? VR_MELEE_SAME_DELAY : VR_MELEE_OTHER_DELAY ))
 		return;
 	g_vrmelee.last_hit = pEntity;
 	g_vrmelee.last_hit_time = gpGlobals->time;
+	if( pEntity->IsBSPModel() )
+		g_vrmelee.wall_armed = FALSE;
 
 	dir = head - from;
 	if( dir.Length() < 0.01f )
@@ -518,7 +662,7 @@ void CCrowbar::VR_Melee( void )
 	scale = Q_min( VR_MELEE_MAX_SCALE, Q_max( VR_MELEE_MIN_SCALE, speed / VR_MELEE_FULL_SPEED ));
 
 	ALERT( at_aiconsole, "VR: crowbar hit %s at %.1f m/s (%s), %.1f damage\n", STRING( pEntity->pev->classname ), speed,
-		shaft ? "shaft" : "swing", gSkillData.plrDmgCrowbar * scale );
+		how, gSkillData.plrDmgCrowbar * scale );
 
 	if( haptic )
 		haptic->value = (float)( (int)haptic->value | VR_MELEE_KNOCK );
