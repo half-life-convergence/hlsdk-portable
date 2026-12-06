@@ -52,6 +52,8 @@ playermove_t *pmove = NULL;
 // Half-Life: Convergence: VR flags the engine puts in usercmd_t.impact_index
 // (engine side VR_CMD_FLAGS in engine/client/vr/vr.h, keep in step)
 #define VR_CMDF_INSTANTDUCK	1 // finish a duck on the ground at once
+#define VR_CMDF_GRABLADDERS	2 // ladders hold the player only while a hand grips one (no walking onto them)
+#define VR_CMDF_CLIMB		4 // a hand grips a ladder: impact_position is the climb move, see PM_ClimbMove
 #define VEC_DUCK_HULL_MIN	-18
 #define VEC_DUCK_HULL_MAX	18
 #define VEC_DUCK_VIEW		12
@@ -1670,7 +1672,9 @@ void PM_CatagorizePosition( void )
 	point[1] = pmove->origin[1];
 	point[2] = pmove->origin[2] - 2;
 
-	if( pmove->velocity[2] > 180 )   // Shooting up really fast.  Definitely not on ground.
+	// VR: hanging on a ladder isn't standing, or the ground snap below would pull a
+	// player climbing slowly off the floor (under 2 units a command) back down
+	if( pmove->velocity[2] > 180 || ( pmove->cmd.impact_index & VR_CMDF_CLIMB ))   // Shooting up really fast.  Definitely not on ground.
 	{
 		pmove->onground = -1;
 	}
@@ -3164,9 +3168,64 @@ static void PM_RoomScaleMove( void )
 	VectorCopy( best, pmove->origin );
 }
 
+/*
+=============
+PM_ClimbMove
+
+Half-Life: Convergence VR ladders, climbed hand over hand like Half-Life:
+Alyx. While a hand grips a ladder the engine sends VR_CMDF_CLIMB and puts
+this command's climb in cmd.impact_position: the opposite of how far the
+gripping hand moved, so pulling down lifts the player and the hand stays
+where it took hold. The player hangs there (no gravity, no velocity, the
+original ladder's MOVETYPE_FLY) and the box moves that far with full
+collision: straight, else sliding along what was hit. Letting go drops
+the player like walking off a ledge, fall damage included. What really
+moved goes back into this copy of the cmd, as with room scale.
+=============
+*/
+static void PM_ClimbMove( void )
+{
+	vec3_t delta, start, end, remaining;
+	pmtrace_t trace;
+	float backoff;
+
+	VectorCopy( pmove->cmd.impact_position, delta );
+	VectorClear( pmove->cmd.impact_position );
+
+	pmove->movetype = MOVETYPE_FLY;
+	pmove->gravity = 0;
+	VectorClear( pmove->velocity );
+
+	if( delta[0] == 0.0f && delta[1] == 0.0f && delta[2] == 0.0f )
+		return;
+
+	VectorCopy( pmove->origin, start );
+	VectorAdd( start, delta, end );
+	trace = pmove->PM_PlayerTrace( start, end, PM_NORMAL, -1 );
+	if( trace.startsolid || trace.allsolid )
+		return; // stuck already, leave it to PM_CheckStuck
+
+	if( trace.fraction < 1.0f )
+	{
+		// slide along what was hit with what's left
+		VectorScale( delta, 1.0f - trace.fraction, remaining );
+		backoff = DotProduct( remaining, trace.plane.normal );
+		VectorMA( remaining, -backoff, trace.plane.normal, remaining );
+		VectorCopy( trace.endpos, start );
+		VectorAdd( start, remaining, end );
+		trace = pmove->PM_PlayerTrace( start, end, PM_NORMAL, -1 );
+		if( trace.startsolid || trace.allsolid )
+			VectorCopy( start, trace.endpos );
+	}
+
+	VectorSubtract( trace.endpos, pmove->origin, pmove->cmd.impact_position );
+	VectorCopy( trace.endpos, pmove->origin );
+}
+
 void PM_PlayerMove( qboolean server )
 {
 	physent_t *pLadder = NULL;
+	qboolean vr_climb;
 
 	// Are we running server code?
 	pmove->server = server;                
@@ -3220,11 +3279,20 @@ void PM_PlayerMove( qboolean server )
 		pmove->flFallVelocity = -pmove->velocity[2];
 	}
 
+	// VR: a hand grips a ladder (PM_ClimbMove)
+	vr_climb = ( pmove->cmd.impact_index & VR_CMDF_CLIMB ) && !pmove->dead && !( pmove->flags & FL_ONTRAIN )
+		&& pmove->movetype != MOVETYPE_NOCLIP;
+
 	g_onladder = 0;
 	// Don't run ladder code if dead or on a train
 	if( !pmove->dead && !( pmove->flags & FL_ONTRAIN ) )
 	{
-		pLadder = PM_Ladder();
+		// VR: only a gripping hand holds the player on a ladder, walking into one doesn't
+		if( vr_climb )
+			g_onladder = 1;
+		else if( !( pmove->cmd.impact_index & VR_CMDF_GRABLADDERS ))
+			pLadder = PM_Ladder();
+
 		if( pLadder )
 		{
 			g_onladder = 1;
@@ -3235,8 +3303,12 @@ void PM_PlayerMove( qboolean server )
 
 	PM_Duck();
 
-	// VR: walk the collision box toward the real head, after ducking so the hull is final
-	PM_RoomScaleMove();
+	// VR: walk the collision box toward the real head, after ducking so the hull is
+	// final; or, climbing, move it the way the gripping hand pulled
+	if( vr_climb )
+		PM_ClimbMove();
+	else
+		PM_RoomScaleMove();
 
 	// Don't run ladder code if dead or on a train
 	if( !pmove->dead && !( pmove->flags & FL_ONTRAIN ) )
@@ -3244,6 +3316,10 @@ void PM_PlayerMove( qboolean server )
 		if( pLadder )
 		{
 			PM_LadderMove( pLadder );
+		}
+		else if( vr_climb )
+		{
+			// hanging on: PM_ClimbMove set MOVETYPE_FLY with no velocity
 		}
 		else if( pmove->movetype != MOVETYPE_WALK && pmove->movetype != MOVETYPE_NOCLIP )
 		{
@@ -3276,7 +3352,7 @@ void PM_PlayerMove( qboolean server )
 		// Also, set MOVE_TYPE to walk, too.
 		if( pmove->cmd.buttons & IN_JUMP )
 		{
-			if( !pLadder )
+			if( !pLadder && !vr_climb )
 			{
 				PM_Jump();
 			}
