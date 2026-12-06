@@ -283,7 +283,10 @@ public:
 	void WaterMove( void );
 	void EXPORT PlayerDeathThink( void );
 	void PlayerUse( void );
-	void VR_TouchWorld( void ); // VR: press buttons by touching them, turn wheels with a free hand
+	void VR_TouchWorld( void ); // VR: press buttons by touching them, pull levers and turn wheels with a free hand
+	void VR_GrabNearby( int hand, const Vector &point, CBaseEntity **nearby, int count );
+	void VR_TurnGrabbed( int hand, const Vector &point, BOOL grip );
+	void VR_ScanRetina( CBaseEntity **nearby, int count ); // VR: retinal scanners are used by looking into them
 
 	void CheckSuitUpdate();
 	void SetSuitUpdate( const char *name, int fgroup, int iNoRepeat );

@@ -1659,24 +1659,37 @@ VR_TouchWorld
 Half-Life: Convergence VR: in-world controls work by hand, like Half-Life:
 Alyx. The engine's client, in this process, publishes each hand's touch
 point relative to the player origin (the fingertip, or the end of the
-barrel for the hand holding a weapon) and whether a free hand grips, as
-the vr_touch_* cvar values (see VR_PublishTouch in the engine).
+barrel for the hand holding a weapon), whether a free hand grips, and the
+head's center and forward, as the vr_touch_* and vr_head_* cvar values
+(see VR_PublishTouch in the engine).
 
 - A touch point reaching into a func_button presses it, as the use key
-  would (or touching would, for touch-only ones), once per touch: the point has to leave the button before it
-  presses again.
-- Wheels (func_rot_button and momentary_rot_button) need a free hand: a
-  grip squeezed with the hand on the wheel takes hold of it, and turning
-  the hand around the wheel's axis turns it. A momentary wheel turns while
-  the hand keeps going round (it's used continuously, like holding the
-  use key, so its own direction rules apply), a one-shot wheel fires
-  once it's been turned VR_WHEEL_TURN degrees.
+  would (or touching would, for touch-only ones), once per touch: the
+  point has to leave the button before it presses again.
+- Levers and wheels need a free hand: a grip squeezed with the hand on one
+  takes hold of it, and from then on the point of it under the hand stays
+  under the hand: the hand turns it around its axis (VR_TurnGrabbed).
+  These are func_rot_button, use-only func_door_rotating (Half-Life builds
+  many levers and some wheels from those) and momentary_rot_button.
+  A rot button or door follows the hand at once and is used, as the use
+  key would, once it's been pulled VR_LEVER_FIRE of the way (at most
+  VR_LEVER_FIRE_MAX degrees); its own move then carries it to the end, with
+  its sounds and targets. Let go early, a lever springs back; a wheel
+  (pivot in its middle) stays where it was left, so it can be turned hand
+  over hand. A momentary wheel is driven toward the hand at its own speed,
+  in the direction the hand turns it (VR_MomentaryTurn), so it never turns
+  the wrong way, and springs back by itself where the map says so.
 - Health and HEV chargers (func_healthcharger, func_recharge) charge
   while a free hand rests on them, like Half-Life: Alyx's stations: the
   hand's touch point within VR_CHARGE_REACH of one uses it every frame,
   as holding the use key does, and the charger keeps its own rate,
   sounds and deny noise. Each point of health or armour gained buzzes
   that hand softly.
+- Retinal scanners (the invisible func_buttons in front of the scanner
+  models, the ones targeting a "retinal" relay) are used by the head, not
+  the hands: the head center within VR_SCAN_REACH of one and looking at
+  it for VR_SCAN_TIME uses it once, until the head goes VR_SCAN_RELEASE
+  away. Fingers don't press them.
 
 The use key keeps working. Singleplayer only (the cvar channel needs the
 client in this process). Only the values of the cvars are read and the
@@ -1684,25 +1697,49 @@ haptic one is only added to, so nothing is allocated per frame.
 ============
 */
 #define VR_SF_BUTTON_TOUCH_ONLY 256 // buttons.cpp's SF_BUTTON_TOUCH_ONLY: no use, pressed by touching
+#define VR_SF_DOOR_USE_ONLY 256 // doors.h's SF_DOOR_USE_ONLY: only the use key opens it
+#define VR_SF_TOGGLE       32       // SF_BUTTON_TOGGLE and SF_DOOR_NO_AUTO_RETURN: used again at the far end, it goes back
 #define VR_TOUCH_SEARCH  128.0f // entities this close to the player are looked at
 #define VR_TOUCH_MARGIN  2.0f   // a touch point this close outside a button presses it (the drawn hand stops at its surface)
 #define VR_TOUCH_RELEASE 4.0f   // ... and this far outside it lets it press again
-#define VR_WHEEL_REACH   4.0f   // a gripping hand this close to a wheel takes hold
-#define VR_WHEEL_BREAK   12.0f  // ... and lets go this far from it
-#define VR_WHEEL_STEP    3.0f   // degrees of turning per continuous use of a momentary wheel
-#define VR_WHEEL_TURN    45.0f  // degrees that fire a one-shot wheel
+#define VR_GRAB_REACH    4.0f   // a gripping hand this close to a lever or wheel takes hold
+#define VR_GRAB_BREAK    14.0f  // ... and lets go when it's this far from the point it took hold of
+#define VR_LEVER_FIRE    0.75f  // a lever pulled this much of its travel is used...
+#define VR_LEVER_FIRE_MAX 60.0f // ... or this many degrees of it, whichever is less
+#define VR_MOMENTARY_SLACK 2.0f // degrees a momentary wheel may lag the hand before it's turned
+#define VR_TURN_TICK     10.0f  // degrees of turning per soft pulse in the hand
 #define VR_CHARGE_REACH  3.0f   // a free hand's touch point this close to a charger charges
+#define VR_SCAN_REACH    12.0f  // the head center this close to a retinal scanner...
+#define VR_SCAN_FACING   0.7f   // ... looking this straight at it (cosine)...
+#define VR_SCAN_TIME     0.4f   // ... for this long uses it
+#define VR_SCAN_RELEASE  24.0f  // ... once, until the head is this far from it
+
+enum
+{
+	VR_GRAB_LEVER,    // func_rot_button or func_door_rotating, springs back when let go early
+	VR_GRAB_WHEEL,    // the same with its pivot in the middle: stays where it's left
+	VR_GRAB_MOMENTARY // momentary_rot_button
+};
 
 static struct
 {
 	EHANDLE pressed[2]; // the button each hand's touch point is in
-	EHANDLE wheel[2]; // the wheel each hand holds
-	float   wheel_angle[2]; // the hand's angle around it last frame
-	float   wheel_turned[2]; // degrees turned since the last use (momentary) or since taking hold (one-shot)
-	BOOL    wheel_fired[2]; // a one-shot wheel fired for this hold
+	EHANDLE grabbed[2]; // the lever or wheel each hand holds
+	int     grab_kind[2];
+	Vector  grab_local[2]; // the point taken hold of, in the entity's own axes
+	Vector  grab_from[2], grab_dir[2]; // rot buttons and doors: the end it's at (angles), the unit way to the other end
+	float   grab_travel[2]; // ... and how many degrees away that is
+	float   grab_ticked[2]; // position of the last pulse, degrees
 	BOOL    grip_was_down[2];
 	float   last_health, last_armor; // for the charger's buzz
+	EHANDLE scan_target; // the retinal scanner the head is looking at
+	float   scan_start;
+	EHANDLE scan_used; // ... and the one it used, until it moves away
 } g_vrtouch;
+
+// momentary_rot_button helpers, in buttons.cpp
+float VR_MomentaryPosition( CBaseEntity *pButton );
+void VR_MomentaryTurn( CBaseEntity *pButton, CBaseEntity *pActivator, int direction );
 
 static float VR_BoxDistance( const Vector &p, const Vector &mins, const Vector &maxs )
 {
@@ -1713,10 +1750,13 @@ static float VR_BoxDistance( const Vector &p, const Vector &mins, const Vector &
 	return d.Length();
 }
 
-static BOOL VR_IsWheel( CBaseEntity *ent )
+static BOOL VR_IsGrabbable( CBaseEntity *ent )
 {
 	if( FClassnameIs( ent->pev, "func_rot_button" ))
 		return TRUE;
+	// many of Half-Life's levers (and a few wheels) are use-only rotating doors
+	if( FClassnameIs( ent->pev, "func_door_rotating" ))
+		return FBitSet( ent->pev->spawnflags, VR_SF_DOOR_USE_ONLY ) != 0;
 	// a momentary_rot_button with the door flag is a door, not a wheel
 	return FClassnameIs( ent->pev, "momentary_rot_button" ) && ( ent->ObjectCaps() & FCAP_CONTINUOUS_USE );
 }
@@ -1726,24 +1766,59 @@ static BOOL VR_IsCharger( CBaseEntity *ent )
 	return FClassnameIs( ent->pev, "func_healthcharger" ) || FClassnameIs( ent->pev, "func_recharge" );
 }
 
-// the hand's angle around a wheel's axis, in degrees; FALSE at the axis itself
-static BOOL VR_WheelAngle( CBaseEntity *wheel, const Vector &p, float *angle )
+// Half-Life's retinal scanners are invisible func_buttons in front of the
+// scanner model that fire a "denied_retinal..." relay (or another "retinal" one)
+static BOOL VR_IsRetinalScanner( CBaseEntity *ent )
+{
+	const char *t;
+
+	if( !FClassnameIs( ent->pev, "func_button" ) || FStringNull( ent->pev->target ))
+		return FALSE;
+	for( t = STRING( ent->pev->target ); *t; t++ )
+	{
+		static const char word[] = "retinal";
+		int i;
+
+		for( i = 0; word[i] && tolower( (unsigned char)t[i] ) == word[i]; i++ )
+			;
+		if( !word[i] )
+			return TRUE;
+	}
+	return FALSE;
+}
+
+// a point in a brush entity's own axes and back, at the given angles: the
+// engine turns brush models with the matrix whose columns are AngleVectors'
+// forward, left (-right) and up, around the entity's origin
+static Vector VR_ToLocal( CBaseEntity *ent, const Vector &angles, const Vector &p )
+{
+	Vector f, r, u, d = p - ent->pev->origin;
+
+	UTIL_MakeVectorsPrivate( angles, f, r, u );
+	return Vector( DotProduct( d, f ), -DotProduct( d, r ), DotProduct( d, u ));
+}
+
+static Vector VR_ToWorld( CBaseEntity *ent, const Vector &angles, const Vector &local )
+{
+	Vector f, r, u;
+
+	UTIL_MakeVectorsPrivate( angles, f, r, u );
+	return ent->pev->origin + f * local.x - r * local.y + u * local.z;
+}
+
+// a point's angle around an entity's axis of rotation, in degrees; FALSE at the axis
+static BOOL VR_AxisAngle( CBaseEntity *ent, const Vector &p, float *angle )
 {
 	// movedir is in angles (pitch, yaw, roll): turning the pitch goes around
 	// the world's Y axis, the yaw around Z, the roll around X
-	Vector axis( wheel->pev->movedir.z, wheel->pev->movedir.x, wheel->pev->movedir.y );
-	Vector center = wheel->pev->origin;
+	Vector axis( ent->pev->movedir.z, ent->pev->movedir.x, ent->pev->movedir.y );
 	Vector u, w, v;
 
 	if( axis.Length() < 0.5f )
 		return FALSE;
 	axis = axis.Normalize();
 
-	// rotating brushes turn around their origin; without an origin brush, the middle
-	if( center == g_vecZero )
-		center = VecBModelOrigin( wheel->pev );
-
-	v = p - center;
+	v = p - ent->pev->origin;
 	v = v - axis * DotProduct( v, axis );
 	if( v.Length() < 1.0f )
 		return FALSE;
@@ -1755,9 +1830,59 @@ static BOOL VR_WheelAngle( CBaseEntity *wheel, const Vector &p, float *angle )
 	return TRUE;
 }
 
+static float VR_WrapAngle( float a )
+{
+	while( a > 180.0f ) a -= 360.0f;
+	while( a < -180.0f ) a += 360.0f;
+	return a;
+}
+
+// How many degrees an entity has to turn, along dir (unit, in angles), to
+// bring the held point to the hand, around its axis: the hand's angle minus
+// the held point's, divided by how far the held point goes per degree of
+// dir (worked out by turning it one degree, so the sign is the engine's).
+// FALSE when the hand or the point is too near the axis to tell.
+static BOOL VR_TurnToHand( CBaseEntity *ent, const Vector &local, const Vector &dir, const Vector &hand, float *turn )
+{
+	float a_hand, a_now, a_step, k;
+
+	if( !VR_AxisAngle( ent, hand, &a_hand )
+		|| !VR_AxisAngle( ent, VR_ToWorld( ent, ent->pev->angles, local ), &a_now )
+		|| !VR_AxisAngle( ent, VR_ToWorld( ent, ent->pev->angles + dir, local ), &a_step ))
+		return FALSE;
+	k = VR_WrapAngle( a_step - a_now );
+	if( fabs( k ) < 0.2f )
+		return FALSE;
+	*turn = VR_WrapAngle( a_hand - a_now ) / k;
+	return TRUE;
+}
+
+// whether a rot button or rotating door is at rest at an end where the use
+// key would move it, and so can be taken hold of
+static BOOL VR_LeverReady( CBaseEntity *ent )
+{
+	CBaseToggle *t = (CBaseToggle *)ent;
+
+	if( ent->pev->avelocity != g_vecZero )
+		return FALSE;
+	if( t->m_toggle_state == TS_AT_BOTTOM )
+		return TRUE;
+	if( t->m_toggle_state != TS_AT_TOP || !FBitSet( ent->pev->spawnflags, VR_SF_TOGGLE ))
+		return FALSE;
+	// a toggle button with wait -1 stays in once pushed
+	return !FClassnameIs( ent->pev, "func_rot_button" ) || !((CBaseButton *)ent)->m_fStayPushed;
+}
+
+static void VR_Pulse( cvar_t *haptic, int bits )
+{
+	if( haptic )
+		haptic->value = (float)((int)haptic->value | bits );
+}
+
 void CBasePlayer::VR_TouchWorld( void )
 {
 	static cvar_t *flags_cvar, *haptic, *points[2][3];
+	static float last_time;
 	CBaseEntity *nearby[32];
 	int count = 0, flags;
 	CBaseEntity *ent = NULL;
@@ -1775,6 +1900,14 @@ void CBasePlayer::VR_TouchWorld( void )
 				points[h][i] = CVAR_GET_POINTER( names[h][i] );
 	}
 
+	// server time goes back at every level change and load: forget the scan
+	if( gpGlobals->time < last_time )
+	{
+		g_vrtouch.scan_target = NULL;
+		g_vrtouch.scan_used = NULL;
+	}
+	last_time = gpGlobals->time;
+
 	flags = flags_cvar ? (int)flags_cvar->value : 0;
 	if( !flags || gpGlobals->maxClients != 1 || !IsAlive() || !points[0][0] || !points[1][2] )
 	{
@@ -1783,16 +1916,17 @@ void CBasePlayer::VR_TouchWorld( void )
 		for( int h = 0; h < 2; h++ )
 		{
 			g_vrtouch.pressed[h] = NULL;
-			g_vrtouch.wheel[h] = NULL;
+			g_vrtouch.grabbed[h] = NULL;
 			g_vrtouch.grip_was_down[h] = FALSE;
 		}
+		g_vrtouch.scan_target = NULL;
 		return;
 	}
 
-	// the buttons and wheels within reach
+	// the buttons, levers, wheels, chargers and scanners within reach
 	while(( ent = UTIL_FindEntityInSphere( ent, pev->origin, VR_TOUCH_SEARCH )) != NULL && count < (int)( sizeof( nearby ) / sizeof( nearby[0] )))
 	{
-		if( FClassnameIs( ent->pev, "func_button" ) || VR_IsWheel( ent ) || VR_IsCharger( ent ))
+		if( FClassnameIs( ent->pev, "func_button" ) || VR_IsGrabbable( ent ) || VR_IsCharger( ent ))
 			nearby[count++] = ent;
 	}
 
@@ -1802,77 +1936,30 @@ void CBasePlayer::VR_TouchWorld( void )
 		BOOL grip = ( flags & ( 4 << h )) != 0;
 		Vector p;
 		CBaseEntity *button = NULL;
-		CBaseEntity *wheel = g_vrtouch.wheel[h];
-		float angle;
+		CBaseEntity *held = g_vrtouch.grabbed[h];
 
 		if( !valid )
 		{
 			g_vrtouch.pressed[h] = NULL;
-			g_vrtouch.wheel[h] = NULL;
+			g_vrtouch.grabbed[h] = NULL;
 			g_vrtouch.grip_was_down[h] = FALSE;
 			continue;
 		}
 
 		p = pev->origin + Vector( points[h][0]->value, points[h][1]->value, points[h][2]->value );
 
-		// holding a wheel: turn it with the hand, let go when the grip opens or the hand is pulled away
-		if( wheel )
-		{
-			if( !grip || VR_BoxDistance( p, wheel->pev->absmin, wheel->pev->absmax ) > VR_WHEEL_BREAK )
-			{
-				g_vrtouch.wheel[h] = NULL;
-			}
-			else if( VR_WheelAngle( wheel, p, &angle ))
-			{
-				float delta = angle - g_vrtouch.wheel_angle[h];
+		// another hand's lever already fired or someone else moved it: let go
+		if( held && g_vrtouch.grab_kind[h] != VR_GRAB_MOMENTARY && held->pev->avelocity != g_vecZero )
+			held = g_vrtouch.grabbed[h] = NULL;
 
-				while( delta > 180.0f ) delta -= 360.0f;
-				while( delta < -180.0f ) delta += 360.0f;
-				g_vrtouch.wheel_angle[h] = angle;
-				g_vrtouch.wheel_turned[h] += fabs( delta );
-
-				if( FClassnameIs( wheel->pev, "momentary_rot_button" ))
-				{
-					// used while the hand keeps turning, like holding the use key
-					if( g_vrtouch.wheel_turned[h] >= VR_WHEEL_STEP )
-					{
-						g_vrtouch.wheel_turned[h] = 0.0f;
-						m_afPhysicsFlags |= PFLAG_USING;
-						wheel->Use( this, this, USE_SET, 1 );
-					}
-				}
-				else if( !g_vrtouch.wheel_fired[h] && g_vrtouch.wheel_turned[h] >= VR_WHEEL_TURN )
-				{
-					g_vrtouch.wheel_fired[h] = TRUE;
-					wheel->Use( this, this, USE_SET, 1 );
-					if( haptic )
-						haptic->value = (float)((int)haptic->value | ( 1 << h ));
-				}
-			}
-		}
+		if( held )
+			VR_TurnGrabbed( h, p, grip );
 		else if( grip && !g_vrtouch.grip_was_down[h] )
-		{
-			// a fresh grip on a wheel takes hold of it
-			for( int i = 0; i < count; i++ )
-			{
-				if( VR_IsWheel( nearby[i] ) && VR_BoxDistance( p, nearby[i]->pev->absmin, nearby[i]->pev->absmax ) <= VR_WHEEL_REACH
-					&& VR_WheelAngle( nearby[i], p, &angle ))
-				{
-					g_vrtouch.wheel[h] = nearby[i];
-					g_vrtouch.wheel_angle[h] = angle;
-					g_vrtouch.wheel_turned[h] = 0.0f;
-					g_vrtouch.wheel_fired[h] = FALSE;
-					if( haptic )
-						haptic->value = (float)((int)haptic->value | ( 1 << h ));
-					ALERT( at_aiconsole, "VR: the %s hand took hold of %s\n", h ? "right" : "left", STRING( nearby[i]->pev->classname ));
-					break;
-				}
-			}
-		}
+			VR_GrabNearby( h, p, nearby, count );
 		g_vrtouch.grip_was_down[h] = grip;
 
 		// chargers: a free hand resting on one charges, as long as it stays
-		if( !g_vrtouch.wheel[h] && ( flags & ( 16 << h )))
+		if( !g_vrtouch.grabbed[h] && ( flags & ( 16 << h )))
 		{
 			int i;
 
@@ -1905,7 +1992,8 @@ void CBasePlayer::VR_TouchWorld( void )
 
 		for( int i = 0; i < count; i++ )
 		{
-			if( !VR_IsWheel( nearby[i] ) && !VR_IsCharger( nearby[i] ) && VR_BoxDistance( p, nearby[i]->pev->absmin, nearby[i]->pev->absmax ) <= VR_TOUCH_MARGIN )
+			if( FClassnameIs( nearby[i]->pev, "func_button" ) && !VR_IsRetinalScanner( nearby[i] )
+				&& VR_BoxDistance( p, nearby[i]->pev->absmin, nearby[i]->pev->absmax ) <= VR_TOUCH_MARGIN )
 			{
 				button = nearby[i];
 				break;
@@ -1920,8 +2008,7 @@ void CBasePlayer::VR_TouchWorld( void )
 			if( FBitSet( button->pev->spawnflags, VR_SF_BUTTON_TOUCH_ONLY ))
 				button->Touch( this );
 			else button->Use( this, this, USE_SET, 1 );
-			if( haptic )
-				haptic->value = (float)((int)haptic->value | ( 1 << h ));
+			VR_Pulse( haptic, 1 << h );
 		}
 	}
 
@@ -1930,6 +2017,238 @@ void CBasePlayer::VR_TouchWorld( void )
 		haptic->value = (float)((int)haptic->value | charging );
 	g_vrtouch.last_health = pev->health;
 	g_vrtouch.last_armor = pev->armorvalue;
+
+	VR_ScanRetina( nearby, count );
+}
+
+/*
+VR_GrabNearby: a fresh grip with the hand at p takes hold of a lever or
+wheel within VR_GRAB_REACH, as described above VR_TouchWorld.
+*/
+void CBasePlayer::VR_GrabNearby( int h, const Vector &p, CBaseEntity **nearby, int count )
+{
+	static cvar_t *haptic;
+	float turn;
+
+	if( !haptic )
+		haptic = CVAR_GET_POINTER( "vr_touch_haptic" );
+
+	for( int i = 0; i < count; i++ )
+	{
+		CBaseEntity *ent = nearby[i];
+		int kind;
+
+		if( !VR_IsGrabbable( ent ) || VR_BoxDistance( p, ent->pev->absmin, ent->pev->absmax ) > VR_GRAB_REACH )
+			continue;
+		// another hand holds it
+		if( g_vrtouch.grabbed[!h] == ent )
+			continue;
+
+		if( FClassnameIs( ent->pev, "momentary_rot_button" ))
+		{
+			kind = VR_GRAB_MOMENTARY;
+			g_vrtouch.grab_dir[h] = ent->pev->movedir; // its position grows along movedir
+		}
+		else
+		{
+			CBaseToggle *t = (CBaseToggle *)ent;
+			Vector to, mid;
+
+			if( !VR_LeverReady( ent ))
+				continue;
+
+			// locked by its master: the use key's locked sound, and it doesn't move
+			if( !UTIL_IsMasterTriggered( t->m_sMaster, this ))
+			{
+				ent->Use( this, this, USE_SET, 1 );
+				VR_Pulse( haptic, 1 << h );
+				ALERT( at_aiconsole, "VR: %s %s is locked\n", STRING( ent->pev->classname ), STRING( ent->pev->targetname ));
+				return;
+			}
+
+			// from the end it's at to the other one; it may be part way if a wheel was left there
+			if( t->m_toggle_state == TS_AT_TOP )
+			{
+				g_vrtouch.grab_from[h] = t->m_vecAngle2;
+				to = t->m_vecAngle1;
+			}
+			else
+			{
+				g_vrtouch.grab_from[h] = t->m_vecAngle1;
+				to = t->m_vecAngle2;
+			}
+			g_vrtouch.grab_travel[h] = ( to - g_vrtouch.grab_from[h] ).Length();
+			if( g_vrtouch.grab_travel[h] < 1.0f )
+				continue;
+			g_vrtouch.grab_dir[h] = ( to - g_vrtouch.grab_from[h] ) / g_vrtouch.grab_travel[h];
+
+			// a wheel turns around its middle, a lever around one end
+			mid = VecBModelOrigin( ent->pev ) - ent->pev->origin;
+			kind = mid.Length() < 0.25f * ( ent->pev->size.Length() * 0.5f ) ? VR_GRAB_WHEEL : VR_GRAB_LEVER;
+		}
+
+		g_vrtouch.grab_local[h] = VR_ToLocal( ent, ent->pev->angles, p );
+		if( !VR_TurnToHand( ent, g_vrtouch.grab_local[h], g_vrtouch.grab_dir[h], p, &turn ))
+			continue; // the hand is on the axis: nothing to turn it by
+
+		g_vrtouch.grabbed[h] = ent;
+		g_vrtouch.grab_kind[h] = kind;
+		g_vrtouch.grab_ticked[h] = kind == VR_GRAB_MOMENTARY ? VR_MomentaryPosition( ent )
+			: DotProduct( ent->pev->angles - g_vrtouch.grab_from[h], g_vrtouch.grab_dir[h] );
+		VR_Pulse( haptic, 1 << h );
+		ALERT( at_aiconsole, "VR: the %s hand took hold of %s %s (%s)\n", h ? "right" : "left", STRING( ent->pev->classname ),
+			STRING( ent->pev->targetname ), kind == VR_GRAB_LEVER ? "lever" : kind == VR_GRAB_WHEEL ? "wheel" : "momentary" );
+		return;
+	}
+}
+
+/*
+VR_TurnGrabbed: the held lever or wheel follows the hand at p, as
+described above VR_TouchWorld; it's let go when the grip opens, the hand
+pulls away from the point it holds, or a lever has been pulled far enough
+to be used.
+*/
+void CBasePlayer::VR_TurnGrabbed( int h, const Vector &p, BOOL grip )
+{
+	static cvar_t *haptic;
+	CBaseEntity *ent = g_vrtouch.grabbed[h];
+	int kind = g_vrtouch.grab_kind[h];
+	float turn = 0.0f, pos;
+	Vector held;
+
+	if( !haptic )
+		haptic = CVAR_GET_POINTER( "vr_touch_haptic" );
+
+	held = VR_ToWorld( ent, ent->pev->angles, g_vrtouch.grab_local[h] );
+	if( !grip || ( p - held ).Length() > VR_GRAB_BREAK )
+	{
+		ALERT( at_aiconsole, "VR: the %s hand let go of %s (%s)\n", h ? "right" : "left", STRING( ent->pev->classname ), grip ? "pulled away" : "grip opened" );
+		g_vrtouch.grabbed[h] = NULL;
+		// a lever let go part way springs back to where it was
+		if( kind == VR_GRAB_LEVER )
+		{
+			CBaseToggle *t = (CBaseToggle *)ent;
+
+			if( ent->pev->angles != g_vrtouch.grab_from[h] )
+			{
+				t->m_pfnCallWhenMoveDone = NULL;
+				t->AngularMove( g_vrtouch.grab_from[h], ent->pev->speed > 0.0f ? ent->pev->speed : 40.0f );
+			}
+		}
+		return;
+	}
+
+	if( !VR_TurnToHand( ent, g_vrtouch.grab_local[h], g_vrtouch.grab_dir[h], p, &turn ))
+		return; // the hand crossed the axis: hold still this frame
+
+	if( kind == VR_GRAB_MOMENTARY )
+	{
+		// driven toward the hand at its own speed, in the way the hand turns it
+		if( fabs( turn ) > VR_MOMENTARY_SLACK )
+		{
+			m_afPhysicsFlags |= PFLAG_USING;
+			VR_MomentaryTurn( ent, this, turn > 0.0f ? 1 : -1 );
+		}
+		pos = VR_MomentaryPosition( ent );
+	}
+	else
+	{
+		float travel = g_vrtouch.grab_travel[h];
+
+		pos = DotProduct( ent->pev->angles - g_vrtouch.grab_from[h], g_vrtouch.grab_dir[h] ) + turn;
+		pos = Q_max( 0.0f, Q_min( travel, pos ));
+		ent->pev->angles = g_vrtouch.grab_from[h] + g_vrtouch.grab_dir[h] * pos;
+		UTIL_SetOrigin( ent->pev, ent->pev->origin ); // relink it at its new angles
+
+		// pulled far enough: used as the use key would, and its own move takes it the rest of the way
+		if( pos >= Q_min( travel * VR_LEVER_FIRE, VR_LEVER_FIRE_MAX ))
+		{
+			ALERT( at_aiconsole, "VR: the %s hand pulled %s %s\n", h ? "right" : "left", STRING( ent->pev->classname ), STRING( ent->pev->targetname ));
+			g_vrtouch.grabbed[h] = NULL;
+			ent->Use( this, this, USE_SET, 1 );
+			VR_Pulse( haptic, 1 << h );
+			return;
+		}
+	}
+
+	// a soft pulse for every few degrees it's turned
+	if( fabs( pos - g_vrtouch.grab_ticked[h] ) >= VR_TURN_TICK )
+	{
+		g_vrtouch.grab_ticked[h] = pos;
+		VR_Pulse( haptic, 4 << h );
+	}
+}
+
+/*
+VR_ScanRetina: the head center close to a retinal scanner and looking
+at it for a moment uses it, once until the head moves away. Needs the
+head from the engine (bit 128 of vr_touch_flags).
+*/
+void CBasePlayer::VR_ScanRetina( CBaseEntity **nearby, int count )
+{
+	static cvar_t *flags_cvar, *head[6];
+	CBaseEntity *scanner = NULL;
+	Vector eye, fwd;
+
+	if( !flags_cvar )
+	{
+		static const char *const names[6] = { "vr_head_x", "vr_head_y", "vr_head_z", "vr_head_fx", "vr_head_fy", "vr_head_fz" };
+
+		flags_cvar = CVAR_GET_POINTER( "vr_touch_flags" );
+		for( int i = 0; i < 6; i++ )
+			head[i] = CVAR_GET_POINTER( names[i] );
+	}
+	if( !flags_cvar || !head[5] || !FBitSet( (int)flags_cvar->value, 128 ))
+	{
+		g_vrtouch.scan_target = NULL;
+		return;
+	}
+
+	eye = pev->origin + Vector( head[0]->value, head[1]->value, head[2]->value );
+	fwd = Vector( head[3]->value, head[4]->value, head[5]->value );
+
+	// the one it used is armed again once the head is well away from it
+	if( g_vrtouch.scan_used )
+	{
+		CBaseEntity *used = g_vrtouch.scan_used;
+
+		if( VR_BoxDistance( eye, used->pev->absmin, used->pev->absmax ) > VR_SCAN_RELEASE )
+			g_vrtouch.scan_used = NULL;
+	}
+
+	for( int i = 0; i < count; i++ )
+	{
+		Vector to;
+
+		if( !VR_IsRetinalScanner( nearby[i] ) || nearby[i] == (CBaseEntity *)g_vrtouch.scan_used )
+			continue;
+		if( VR_BoxDistance( eye, nearby[i]->pev->absmin, nearby[i]->pev->absmax ) > VR_SCAN_REACH )
+			continue;
+		to = VecBModelOrigin( nearby[i]->pev ) - eye;
+		if( to.Length() > 0.1f && DotProduct( to.Normalize(), fwd ) < VR_SCAN_FACING )
+			continue;
+		scanner = nearby[i];
+		break;
+	}
+
+	if( !scanner )
+	{
+		g_vrtouch.scan_target = NULL;
+		return;
+	}
+	if( scanner != (CBaseEntity *)g_vrtouch.scan_target )
+	{
+		g_vrtouch.scan_target = scanner;
+		g_vrtouch.scan_start = gpGlobals->time;
+		return;
+	}
+	if( gpGlobals->time - g_vrtouch.scan_start < VR_SCAN_TIME )
+		return;
+
+	ALERT( at_aiconsole, "VR: the head used the retinal scanner %s\n", STRING( scanner->pev->target ));
+	g_vrtouch.scan_target = NULL;
+	g_vrtouch.scan_used = scanner;
+	scanner->Use( this, this, USE_SET, 1 );
 }
 
 void CBasePlayer::Jump()

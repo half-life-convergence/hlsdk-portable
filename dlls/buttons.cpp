@@ -1172,6 +1172,40 @@ void CMomentaryRotButton::UpdateSelfReturn( float value )
 	}
 }
 
+// Half-Life: Convergence VR (player.cpp's VR_TurnGrabbed): a hand turns a
+// momentary_rot_button. Its position, in degrees from its start...
+float VR_MomentaryPosition( CBaseEntity *pButton )
+{
+	return CBaseToggle::AxisDelta( pButton->pev->spawnflags, pButton->pev->angles, ((CMomentaryRotButton *)pButton)->m_start );
+}
+
+// ... and a use that turns it in the given direction (1 = toward its end).
+// Its own Use flips the direction on every fresh use (the use key turns it
+// back and forth); here the direction is set so the flip lands on the
+// hand's, for it and every button sharing its target, which move with it.
+void VR_MomentaryTurn( CBaseEntity *pButton, CBaseEntity *pActivator, int direction )
+{
+	edict_t *pentTarget = NULL;
+
+	for( ; ; )
+	{
+		pentTarget = FIND_ENTITY_BY_STRING( pentTarget, "target", STRING( pButton->pev->target ));
+		if( FNullEnt( pentTarget ))
+			break;
+		if( FClassnameIs( VARS( pentTarget ), "momentary_rot_button" ))
+		{
+			CMomentaryRotButton *pEntity = CMomentaryRotButton::Instance( pentTarget );
+
+			if( pEntity && ( !pEntity->m_lastUsed || pEntity->m_direction != direction ))
+			{
+				pEntity->m_lastUsed = 0;
+				pEntity->m_direction = -direction;
+			}
+		}
+	}
+	pButton->Use( pActivator, pActivator, USE_SET, 1 );
+}
+
 //----------------------------------------------------------------
 // Spark
 //----------------------------------------------------------------
