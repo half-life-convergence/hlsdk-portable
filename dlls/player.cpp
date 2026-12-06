@@ -1666,9 +1666,10 @@ head's center and forward, as the vr_touch_* and vr_head_* cvar values
 - A touch point reaching into a func_button presses it, as the use key
   would (or touching would, for touch-only ones), once per touch: the
   point has to leave the button before it presses again.
-- Levers and wheels need a free hand: a grip squeezed with the hand on one
-  takes hold of it, and from then on the point of it under the hand stays
-  under the hand: the hand turns it around its axis (VR_TurnGrabbed).
+- Levers and wheels need a free hand: a grip squeezed with the hand on one,
+  near its grip point (see below), takes hold of it there, and from then on
+  the hand turns it around its axis (VR_TurnGrabbed), the grip point
+  following the controller's angle around the axis.
   These are func_rot_button, use-only func_door_rotating (Half-Life builds
   many levers and some wheels from those) and momentary_rot_button.
   A rot button or door follows the hand at once and is used, as the use
@@ -1705,6 +1706,15 @@ head's center and forward, as the vr_touch_* and vr_head_* cvar values
   of its own top speed, both hands on it at half (VR_PushableSpeed in
   func_break.cpp), and while holding one the player walks no faster than
   the crate goes, so it keeps up. Walking into crates still pushes them.
+- Grip points (VR_PublishSnaps): the hand goes to set places on these
+  controls, like Half-Life: Alyx. A button or charger is pressed at the
+  middle of its open face toward the player (VR_PressFace): a free
+  fingertip near it in front slides sideways onto that point and only its
+  depth follows the controller. A lever is taken hold of at its handle,
+  near the end away from its pivot, and a wheel at the point of its rim
+  nearest the hand (VR_HandlePoint), and the hand stays on that point while
+  it turns. The points are worked out from the brush shapes; the engine
+  draws the hands there (vr_snap_* values, see VR_SnapHands in the engine).
 
 The use key keeps working. Singleplayer only (the cvar channel needs the
 client in this process). Only the values of the cvars are read and the
@@ -1733,6 +1743,11 @@ haptic one is only added to, so nothing is allocated per frame.
 #define VR_CRATE_BREAK   32.0f  // a hand this far from the point of a crate it holds lets go
 #define VR_CRATE_PUSH_MIN 0.5f  // the controller this far past a crate's surface pushes it
 #define VR_MAX_ITEMS     16     // items and crates looked at around the player
+#define VR_GRAB_SNAP     10.0f  // a lever's handle or a wheel's rim point this close to the gripping hand takes hold
+#define VR_PRESS_SNAP    4.0f   // a fingertip this close sideways to a press point snaps onto it...
+#define VR_PRESS_SNAP_MAX 8.0f  // ... or up to this close on a big face...
+#define VR_PRESS_HOVER   8.0f   // ... when it's at most this far in front of the face...
+#define VR_PRESS_BEHIND  2.0f   // ... and not more than this far behind it
 
 enum
 {
@@ -1758,6 +1773,10 @@ static struct
 	EHANDLE crate[2]; // the func_pushable each hand holds
 	Vector  crate_local[2]; // ... the point taken hold of, from its origin (crates don't turn)
 	BOOL    slowed; // the player's maxspeed is held to a crate's
+	float   grab_offset[2]; // degrees between the controller and the held point around the axis when taken
+	float   grab_break[2]; // how far the controller may get from the held point
+	EHANDLE press_ent[2]; // the button or charger each fingertip is near, for its grip point...
+	int     press_face[2]; // ... its open face: axis * 2 + (1 = the max side)
 } g_vrtouch;
 
 // func_pushable moved by hand, in func_break.cpp
@@ -1877,8 +1896,10 @@ static float VR_WrapAngle( float a )
 // bring the held point to the hand, around its axis: the hand's angle minus
 // the held point's, divided by how far the held point goes per degree of
 // dir (worked out by turning it one degree, so the sign is the engine's).
+// offset is how far ahead of the held point the hand was when it took hold
+// (degrees around the axis), so taking hold doesn't jerk it.
 // FALSE when the hand or the point is too near the axis to tell.
-static BOOL VR_TurnToHand( CBaseEntity *ent, const Vector &local, const Vector &dir, const Vector &hand, float *turn )
+static BOOL VR_TurnToHand( CBaseEntity *ent, const Vector &local, const Vector &dir, const Vector &hand, float offset, float *turn )
 {
 	float a_hand, a_now, a_step, k;
 
@@ -1889,8 +1910,114 @@ static BOOL VR_TurnToHand( CBaseEntity *ent, const Vector &local, const Vector &
 	k = VR_WrapAngle( a_step - a_now );
 	if( fabs( k ) < 0.2f )
 		return FALSE;
-	*turn = VR_WrapAngle( a_hand - a_now ) / k;
+	*turn = VR_WrapAngle( a_hand - a_now - offset ) / k;
 	return TRUE;
+}
+
+// the axis a brush entity turns around, as a unit vector in its own axes
+static Vector VR_LocalAxis( CBaseEntity *ent )
+{
+	Vector a( ent->pev->movedir.z, ent->pev->movedir.x, ent->pev->movedir.y ), f, r, u;
+
+	UTIL_MakeVectorsPrivate( ent->pev->angles, f, r, u );
+	return Vector( DotProduct( a, f ), -DotProduct( a, r ), DotProduct( a, u )).Normalize();
+}
+
+// Where the hand takes hold of a lever or wheel, in its own axes (its
+// model's mins/maxs are in those, around the pivot, spread by a unit).
+// A lever: its handle, from the middle of its box slid out along the lever
+// to a little short of the end farthest from the pivot. A wheel: the point
+// of its rim nearest the hand (hand_local, in the same axes).
+static Vector VR_HandlePoint( CBaseEntity *ent, BOOL wheel, const Vector &hand_local )
+{
+	Vector a = VR_LocalAxis( ent ), mins = ent->pev->mins, maxs = ent->pev->maxs;
+	Vector c = ( mins + maxs ) * 0.5f, d;
+
+	if( wheel )
+	{
+		Vector half = ( maxs - mins ) * 0.5f;
+		float radius = 1e9f;
+
+		// the rim: the smaller half size across the axis
+		for( int i = 0; i < 3; i++ )
+		{
+			if( fabs( a[i] ) < 0.7f && half[i] < radius )
+				radius = half[i];
+		}
+		if( radius > 1e8f )
+			return c;
+		radius = Q_max( radius - 1.5f, 1.0f );
+		d = hand_local - c;
+		d = d - a * DotProduct( d, a );
+		if( d.Length() < 0.5f )
+			return c;
+		return c + d.Normalize() * radius;
+	}
+
+	// which way the lever points from its pivot (the origin), across the axis
+	d = c - a * DotProduct( c, a );
+	if( d.Length() < 0.5f )
+		return c;
+	d = d.Normalize();
+
+	float len = -1e9f, inset;
+
+	for( int i = 0; i < 8; i++ )
+	{
+		Vector corner( i & 1 ? maxs.x : mins.x, i & 2 ? maxs.y : mins.y, i & 4 ? maxs.z : mins.z );
+
+		len = Q_max( len, DotProduct( corner, d ));
+	}
+	inset = Q_max( 1.5f, Q_min( 4.0f, len * 0.15f ));
+	return c + d * ( len - inset - DotProduct( c, d ));
+}
+
+// The face of a button or charger to press: the open one (nothing solid
+// right in front of it) facing the eyes best, as axis * 2 + (1 = max side).
+// Traces, so it's worked out once per button a hand comes near.
+static int VR_PressFace( CBaseEntity *ent, const Vector &eye )
+{
+	Vector mins = ent->pev->origin + ent->pev->mins, maxs = ent->pev->origin + ent->pev->maxs;
+	Vector c = ( mins + maxs ) * 0.5f;
+	float best = -1e9f;
+	int face = 0;
+
+	for( int i = 0; i < 6; i++ )
+	{
+		int axis = i >> 1;
+		float s = ( i & 1 ) ? 1.0f : -1.0f, score;
+		Vector n = g_vecZero, fc = c, to;
+		TraceResult tr;
+
+		n[axis] = s;
+		fc[axis] = ( i & 1 ) ? maxs[axis] : mins[axis];
+		to = eye - fc;
+		score = to.Length() > 0.1f ? DotProduct( to.Normalize(), n ) : 0.0f;
+		UTIL_TraceLine( fc + n * 1.0f, fc + n * 8.0f, ignore_monsters, ent->edict(), &tr );
+		if( !tr.fStartSolid && !tr.fAllSolid && tr.flFraction >= 1.0f )
+			score += 2.0f; // an open face beats any closed one
+		if( score > best )
+		{
+			best = score;
+			face = i;
+		}
+	}
+	return face;
+}
+
+// a button's press point (the middle of the face, a unit in from the
+// model's spread bounds), its outward normal and the face's smaller half size
+static void VR_PressPoint( CBaseEntity *ent, int face, Vector *point, Vector *normal, float *half )
+{
+	Vector mins = ent->pev->origin + ent->pev->mins, maxs = ent->pev->origin + ent->pev->maxs;
+	int axis = face >> 1, a1 = ( axis + 1 ) % 3, a2 = ( axis + 2 ) % 3;
+	float s = ( face & 1 ) ? 1.0f : -1.0f;
+
+	*point = ( mins + maxs ) * 0.5f;
+	*normal = g_vecZero;
+	( *normal )[axis] = s;
+	( *point )[axis] = (( face & 1 ) ? maxs[axis] : mins[axis] ) - s * Q_min( 1.0f, ( maxs[axis] - mins[axis] ) * 0.5f );
+	*half = Q_min( maxs[a1] - mins[a1], maxs[a2] - mins[a2] ) * 0.5f - 1.0f;
 }
 
 // whether a rot button or rotating door is at rest at an end where the use
@@ -1913,6 +2040,105 @@ static void VR_Pulse( cvar_t *haptic, int bits )
 {
 	if( haptic )
 		haptic->value = (float)((int)haptic->value | bits );
+}
+
+/*
+VR_PublishSnaps: each hand's grip point, for the engine to draw the hand
+at (VR_SnapHands), as described above VR_TouchWorld. Goes into the
+vr_snap_* values relative to the player origin. vr_snap_flags 1/2: the
+left/right fingertip slides onto that press point (vr_snap_*n* is the
+face's outward normal); 4/8: the left/right hand holds a lever or wheel
+there. tracked are the controllers' touch points, so the snapped hands
+don't feed back into it. A button's face is worked out once per button a
+hand comes near. Values only: nothing is allocated.
+*/
+static void VR_PublishSnaps( int flags, const Vector *tracked, const Vector &origin, const Vector &eye, CBaseEntity **nearby, int count )
+{
+	static cvar_t *snap_flags, *snap[2][6];
+	int out = 0;
+
+	if( !snap_flags )
+	{
+		static const char *const names[2][6] = {
+			{ "vr_snap_lx", "vr_snap_ly", "vr_snap_lz", "vr_snap_lnx", "vr_snap_lny", "vr_snap_lnz" },
+			{ "vr_snap_rx", "vr_snap_ry", "vr_snap_rz", "vr_snap_rnx", "vr_snap_rny", "vr_snap_rnz" } };
+
+		snap_flags = CVAR_GET_POINTER( "vr_snap_flags" );
+		for( int h = 0; h < 2; h++ )
+			for( int i = 0; i < 6; i++ )
+				snap[h][i] = CVAR_GET_POINTER( names[h][i] );
+	}
+	if( !snap_flags || !snap[0][0] || !snap[1][5] )
+		return;
+
+	for( int h = 0; h < 2 && tracked; h++ )
+	{
+		CBaseEntity *held = g_vrtouch.grabbed[h], *best = NULL;
+		Vector point, normal = g_vecZero;
+
+		if( !( flags & ( 1 << h )))
+			continue;
+
+		if( held )
+		{
+			// the hand stays on the point it took hold of, as it turns
+			point = VR_ToWorld( held, held->pev->angles, g_vrtouch.grab_local[h] );
+			out |= 4 << h;
+		}
+		else
+		{
+			float best_d = VR_PRESS_HOVER, half, depth, side;
+			Vector rel;
+
+			if( !( flags & ( 16 << h )) || g_vrtouch.crate[h] )
+			{
+				g_vrtouch.press_ent[h] = NULL;
+				continue;
+			}
+			// the nearest button or charger to the fingertip
+			for( int i = 0; i < count; i++ )
+			{
+				float d;
+
+				if( !VR_IsCharger( nearby[i] ) && ( !FClassnameIs( nearby[i]->pev, "func_button" ) || VR_IsRetinalScanner( nearby[i] )))
+					continue;
+				d = VR_BoxDistance( tracked[h], nearby[i]->pev->absmin, nearby[i]->pev->absmax );
+				if( d < best_d )
+				{
+					best_d = d;
+					best = nearby[i];
+				}
+			}
+			if( !best )
+			{
+				g_vrtouch.press_ent[h] = NULL;
+				continue;
+			}
+			if( best != (CBaseEntity *)g_vrtouch.press_ent[h] )
+			{
+				g_vrtouch.press_ent[h] = best;
+				g_vrtouch.press_face[h] = VR_PressFace( best, eye );
+			}
+			VR_PressPoint( best, g_vrtouch.press_face[h], &point, &normal, &half );
+
+			// in front of the face and near its press point, sideways
+			rel = tracked[h] - point;
+			depth = DotProduct( rel, normal );
+			side = ( rel - normal * depth ).Length();
+			if( depth < -VR_PRESS_BEHIND || depth > VR_PRESS_HOVER
+				|| side > Q_max( VR_PRESS_SNAP, Q_min( VR_PRESS_SNAP_MAX, half + 1.0f )))
+				continue;
+			out |= 1 << h;
+		}
+
+		snap[h][0]->value = point.x - origin.x;
+		snap[h][1]->value = point.y - origin.y;
+		snap[h][2]->value = point.z - origin.z;
+		snap[h][3]->value = normal.x;
+		snap[h][4]->value = normal.y;
+		snap[h][5]->value = normal.z;
+	}
+	snap_flags->value = (float)out;
 }
 
 void CBasePlayer::VR_TouchWorld( void )
@@ -1963,6 +2189,7 @@ void CBasePlayer::VR_TouchWorld( void )
 			g_vrtouch.grip_was_down[h] = FALSE;
 		}
 		g_vrtouch.scan_target = NULL;
+		VR_PublishSnaps( 0, NULL, pev->origin, pev->origin, NULL, 0 );
 		if( g_vrtouch.slowed )
 		{
 			g_engfuncs.pfnSetClientMaxspeed( edict(), 0.0f );
@@ -2010,14 +2237,15 @@ void CBasePlayer::VR_TouchWorld( void )
 		if( held && g_vrtouch.grab_kind[h] != VR_GRAB_MOMENTARY && held->pev->avelocity != g_vecZero )
 			held = g_vrtouch.grabbed[h] = NULL;
 
+		// levers and wheels go by the controller: the drawn hand is snapped onto them
 		if( held )
-			VR_TurnGrabbed( h, p, grip );
+			VR_TurnGrabbed( h, tracked[h], grip );
 		else if( grip && !g_vrtouch.grip_was_down[h] && !g_vrtouch.crate[h] )
 		{
 			// a fresh grip: an item first, then a lever or wheel, then a crate
 			if( !VR_PickUpNearby( h, p, items, item_count ))
 			{
-				VR_GrabNearby( h, p, nearby, count );
+				VR_GrabNearby( h, tracked[h], nearby, count );
 				if( !g_vrtouch.grabbed[h] )
 					VR_GrabCrate( h, p, tracked[h], crates, crate_count );
 			}
@@ -2090,6 +2318,7 @@ void CBasePlayer::VR_TouchWorld( void )
 
 	VR_MoveCrates( flags, touch, tracked, crates, crate_count );
 	VR_ScanRetina( nearby, count );
+	VR_PublishSnaps( flags, tracked, pev->origin, pev->origin + pev->view_ofs, nearby, count );
 }
 
 /*
@@ -2280,8 +2509,9 @@ void CBasePlayer::VR_MoveCrates( int flags, const Vector *touch, const Vector *t
 }
 
 /*
-VR_GrabNearby: a fresh grip with the hand at p takes hold of a lever or
-wheel within VR_GRAB_REACH, as described above VR_TouchWorld.
+VR_GrabNearby: a fresh grip with the hand at p (the controller's touch
+point) takes hold of a lever or wheel within VR_GRAB_REACH whose grip
+point is within VR_GRAB_SNAP, as described above VR_TouchWorld.
 */
 void CBasePlayer::VR_GrabNearby( int h, const Vector &p, CBaseEntity **nearby, int count )
 {
@@ -2294,6 +2524,9 @@ void CBasePlayer::VR_GrabNearby( int h, const Vector &p, CBaseEntity **nearby, i
 	for( int i = 0; i < count; i++ )
 	{
 		CBaseEntity *ent = nearby[i];
+		Vector mid, handle;
+		float a_hand, a_handle;
+		BOOL wheel;
 		int kind;
 
 		if( !VR_IsGrabbable( ent ) || VR_BoxDistance( p, ent->pev->absmin, ent->pev->absmax ) > VR_GRAB_REACH )
@@ -2310,7 +2543,7 @@ void CBasePlayer::VR_GrabNearby( int h, const Vector &p, CBaseEntity **nearby, i
 		else
 		{
 			CBaseToggle *t = (CBaseToggle *)ent;
-			Vector to, mid;
+			Vector to;
 
 			if( !VR_LeverReady( ent ))
 				continue;
@@ -2339,15 +2572,26 @@ void CBasePlayer::VR_GrabNearby( int h, const Vector &p, CBaseEntity **nearby, i
 			if( g_vrtouch.grab_travel[h] < 1.0f )
 				continue;
 			g_vrtouch.grab_dir[h] = ( to - g_vrtouch.grab_from[h] ) / g_vrtouch.grab_travel[h];
-
-			// a wheel turns around its middle, a lever around one end
-			mid = VecBModelOrigin( ent->pev ) - ent->pev->origin;
-			kind = mid.Length() < 0.25f * ( ent->pev->size.Length() * 0.5f ) ? VR_GRAB_WHEEL : VR_GRAB_LEVER;
+			kind = VR_GRAB_LEVER;
 		}
 
-		g_vrtouch.grab_local[h] = VR_ToLocal( ent, ent->pev->angles, p );
-		if( !VR_TurnToHand( ent, g_vrtouch.grab_local[h], g_vrtouch.grab_dir[h], p, &turn ))
-			continue; // the hand is on the axis: nothing to turn it by
+		// a wheel turns around its middle, a lever around one end
+		mid = VecBModelOrigin( ent->pev ) - ent->pev->origin;
+		wheel = mid.Length() < 0.25f * ( ent->pev->size.Length() * 0.5f );
+		if( wheel && kind == VR_GRAB_LEVER )
+			kind = VR_GRAB_WHEEL;
+
+		// its grip point: a lever's handle, or the wheel's rim by the hand; the hand has to be near it
+		g_vrtouch.grab_local[h] = VR_HandlePoint( ent, wheel, VR_ToLocal( ent, ent->pev->angles, p ));
+		handle = VR_ToWorld( ent, ent->pev->angles, g_vrtouch.grab_local[h] );
+		if(( p - handle ).Length() > VR_GRAB_SNAP )
+			continue;
+		if( !VR_AxisAngle( ent, p, &a_hand ) || !VR_AxisAngle( ent, handle, &a_handle ))
+			continue; // the hand or the handle is on the axis: nothing to turn it by
+		g_vrtouch.grab_offset[h] = VR_WrapAngle( a_hand - a_handle );
+		g_vrtouch.grab_break[h] = Q_max( VR_GRAB_BREAK, ( p - handle ).Length() + 6.0f );
+		if( !VR_TurnToHand( ent, g_vrtouch.grab_local[h], g_vrtouch.grab_dir[h], p, g_vrtouch.grab_offset[h], &turn ))
+			continue;
 
 		g_vrtouch.grabbed[h] = ent;
 		g_vrtouch.grab_kind[h] = kind;
@@ -2361,7 +2605,7 @@ void CBasePlayer::VR_GrabNearby( int h, const Vector &p, CBaseEntity **nearby, i
 }
 
 /*
-VR_TurnGrabbed: the held lever or wheel follows the hand at p, as
+VR_TurnGrabbed: the held lever or wheel follows the controller at p, as
 described above VR_TouchWorld; it's let go when the grip opens, the hand
 pulls away from the point it holds, or a lever has been pulled far enough
 to be used.
@@ -2378,7 +2622,7 @@ void CBasePlayer::VR_TurnGrabbed( int h, const Vector &p, BOOL grip )
 		haptic = CVAR_GET_POINTER( "vr_touch_haptic" );
 
 	held = VR_ToWorld( ent, ent->pev->angles, g_vrtouch.grab_local[h] );
-	if( !grip || ( p - held ).Length() > VR_GRAB_BREAK )
+	if( !grip || ( p - held ).Length() > g_vrtouch.grab_break[h] )
 	{
 		ALERT( at_aiconsole, "VR: the %s hand let go of %s (%s)\n", h ? "right" : "left", STRING( ent->pev->classname ), grip ? "pulled away" : "grip opened" );
 		g_vrtouch.grabbed[h] = NULL;
@@ -2396,7 +2640,7 @@ void CBasePlayer::VR_TurnGrabbed( int h, const Vector &p, BOOL grip )
 		return;
 	}
 
-	if( !VR_TurnToHand( ent, g_vrtouch.grab_local[h], g_vrtouch.grab_dir[h], p, &turn ))
+	if( !VR_TurnToHand( ent, g_vrtouch.grab_local[h], g_vrtouch.grab_dir[h], p, g_vrtouch.grab_offset[h], &turn ))
 		return; // the hand crossed the axis: hold still this frame
 
 	if( kind == VR_GRAB_MOMENTARY )
