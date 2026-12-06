@@ -1029,6 +1029,46 @@ void CPushable::Move( CBaseEntity *pOther, int push )
 	}
 }
 
+/*
+VR_PushableSpeed, VR_PushableDrag
+
+Half-Life: Convergence VR: crates moved by hand (CBasePlayer::VR_TouchWorld
+in player.cpp). A crate held or pushed by one hand moves at most
+VR_PUSHABLE_ONE_HAND of its own top speed (the one walking into it gives,
+400 less its friction, so heavy crates stay slow), with both hands
+VR_PUSHABLE_TWO_HANDS of it. VR_PushableDrag sets its horizontal velocity
+to cover move (game units) this server frame, within that, and plays the
+original scrape sounds like a push; TRUE when one started.
+*/
+#define VR_PUSHABLE_ONE_HAND  0.25f
+#define VR_PUSHABLE_TWO_HANDS 0.5f
+
+float VR_PushableSpeed( CBaseEntity *ent, int hands )
+{
+	return ((CPushable *)ent)->MaxSpeed() * ( hands > 1 ? VR_PUSHABLE_TWO_HANDS : VR_PUSHABLE_ONE_HAND );
+}
+
+BOOL VR_PushableDrag( CBaseEntity *ent, const Vector &move, int hands )
+{
+	CPushable *crate = (CPushable *)ent;
+	float limit = VR_PushableSpeed( ent, hands );
+	float dt = Q_max( gpGlobals->frametime, 0.005f );
+	Vector v( move.x / dt, move.y / dt, 0.0f );
+	float length = v.Length();
+
+	if( length > limit )
+		v = v * ( limit / length );
+	crate->pev->velocity.x = v.x;
+	crate->pev->velocity.y = v.y;
+
+	if( length < 1.0f || !FBitSet( crate->pev->flags, FL_ONGROUND ) || gpGlobals->time - crate->m_soundTime <= 0.7f )
+		return FALSE;
+	crate->m_soundTime = gpGlobals->time;
+	crate->m_lastSound = RANDOM_LONG( 0, 2 );
+	EMIT_SOUND( crate->edict(), CHAN_WEAPON, CPushable::m_soundNames[crate->m_lastSound], 0.5f, ATTN_NORM );
+	return TRUE;
+}
+
 #if 0
 void CPushable::StopSound( void )
 {

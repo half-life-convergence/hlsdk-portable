@@ -1690,6 +1690,21 @@ head's center and forward, as the vr_touch_* and vr_head_* cvar values
   the hands: the head center within VR_SCAN_REACH of one and looking at
   it for VR_SCAN_TIME uses it once, until the head goes VR_SCAN_RELEASE
   away. Fingers don't press them.
+- Items (item_*, ammo_*, weapon_*, weaponbox) are picked up by a free hand
+  gripping within VR_PICKUP_REACH of one (VR_PickUpNearby): it's touched
+  as walking over it would, so the game decides, with its own sound.
+  Walking over them still works.
+- Crates (func_pushable) move by hand (VR_MoveCrates). A free hand pushed
+  into one pushes it by how far the controller went past its surface (the
+  drawn hand stops there; the engine's vr_reach_* values are the
+  controllers). A free hand gripping within VR_GRAB_REACH takes hold, and
+  from then on the crate follows the hand sideways, keeping the point taken
+  hold of under the controller, until the grip opens, the hand gets
+  VR_CRATE_BREAK from that point, or the player stands on it. Walk
+  backwards holding it and it comes along. One hand moves it at a quarter
+  of its own top speed, both hands on it at half (VR_PushableSpeed in
+  func_break.cpp), and while holding one the player walks no faster than
+  the crate goes, so it keeps up. Walking into crates still pushes them.
 
 The use key keeps working. Singleplayer only (the cvar channel needs the
 client in this process). Only the values of the cvars are read and the
@@ -1713,6 +1728,11 @@ haptic one is only added to, so nothing is allocated per frame.
 #define VR_SCAN_FACING   0.7f   // ... looking this straight at it (cosine)...
 #define VR_SCAN_TIME     0.4f   // ... for this long uses it
 #define VR_SCAN_RELEASE  24.0f  // ... once, until the head is this far from it
+#define VR_PICKUP_REACH  6.0f   // a gripping free hand this close to an item picks it up...
+#define VR_PICKUP_REACH_POINT 12.0f // ... or this close to one with no size (weapons: the box is the origin)
+#define VR_CRATE_BREAK   32.0f  // a hand this far from the point of a crate it holds lets go
+#define VR_CRATE_PUSH_MIN 0.5f  // the controller this far past a crate's surface pushes it
+#define VR_MAX_ITEMS     16     // items and crates looked at around the player
 
 enum
 {
@@ -1735,7 +1755,14 @@ static struct
 	EHANDLE scan_target; // the retinal scanner the head is looking at
 	float   scan_start;
 	EHANDLE scan_used; // ... and the one it used, until it moves away
+	EHANDLE crate[2]; // the func_pushable each hand holds
+	Vector  crate_local[2]; // ... the point taken hold of, from its origin (crates don't turn)
+	BOOL    slowed; // the player's maxspeed is held to a crate's
 } g_vrtouch;
+
+// func_pushable moved by hand, in func_break.cpp
+float VR_PushableSpeed( CBaseEntity *crate, int hands );
+BOOL VR_PushableDrag( CBaseEntity *crate, const Vector &move, int hands );
 
 // momentary_rot_button helpers, in buttons.cpp
 float VR_MomentaryPosition( CBaseEntity *pButton );
@@ -1759,6 +1786,15 @@ static BOOL VR_IsGrabbable( CBaseEntity *ent )
 		return FBitSet( ent->pev->spawnflags, VR_SF_DOOR_USE_ONLY ) != 0;
 	// a momentary_rot_button with the door flag is a door, not a wheel
 	return FClassnameIs( ent->pev, "momentary_rot_button" ) && ( ent->ObjectCaps() & FCAP_CONTINUOUS_USE );
+}
+
+static BOOL VR_IsPickup( CBaseEntity *ent )
+{
+	const char *name = STRING( ent->pev->classname );
+
+	if( ent->pev->solid != SOLID_TRIGGER || FBitSet( ent->pev->effects, EF_NODRAW ) || !FNullEnt( ent->pev->owner ))
+		return FALSE;
+	return !strncmp( name, "item_", 5 ) || !strncmp( name, "ammo_", 5 ) || !strncmp( name, "weapon_", 7 ) || !strcmp( name, "weaponbox" );
 }
 
 static BOOL VR_IsCharger( CBaseEntity *ent )
@@ -1881,10 +1917,11 @@ static void VR_Pulse( cvar_t *haptic, int bits )
 
 void CBasePlayer::VR_TouchWorld( void )
 {
-	static cvar_t *flags_cvar, *haptic, *points[2][3];
+	static cvar_t *flags_cvar, *haptic, *points[2][3], *reach[2][3];
 	static float last_time;
-	CBaseEntity *nearby[32];
-	int count = 0, flags;
+	CBaseEntity *nearby[32], *items[VR_MAX_ITEMS], *crates[VR_MAX_ITEMS];
+	int count = 0, item_count = 0, crate_count = 0, flags;
+	Vector touch[2], tracked[2];
 	CBaseEntity *ent = NULL;
 	CBaseEntity *charger = NULL; // used this frame, so two hands on it use it once
 	int charging = 0; // the hands on a charger, as haptic bits
@@ -1892,12 +1929,16 @@ void CBasePlayer::VR_TouchWorld( void )
 	if( !flags_cvar )
 	{
 		static const char *const names[2][3] = { { "vr_touch_lx", "vr_touch_ly", "vr_touch_lz" }, { "vr_touch_rx", "vr_touch_ry", "vr_touch_rz" } };
+		static const char *const reach_names[2][3] = { { "vr_reach_lx", "vr_reach_ly", "vr_reach_lz" }, { "vr_reach_rx", "vr_reach_ry", "vr_reach_rz" } };
 
 		flags_cvar = CVAR_GET_POINTER( "vr_touch_flags" );
 		haptic = CVAR_GET_POINTER( "vr_touch_haptic" );
 		for( int h = 0; h < 2; h++ )
 			for( int i = 0; i < 3; i++ )
+			{
 				points[h][i] = CVAR_GET_POINTER( names[h][i] );
+				reach[h][i] = CVAR_GET_POINTER( reach_names[h][i] );
+			}
 	}
 
 	// server time goes back at every level change and load: forget the scan
@@ -1905,6 +1946,7 @@ void CBasePlayer::VR_TouchWorld( void )
 	{
 		g_vrtouch.scan_target = NULL;
 		g_vrtouch.scan_used = NULL;
+		g_vrtouch.crate[0] = g_vrtouch.crate[1] = NULL;
 	}
 	last_time = gpGlobals->time;
 
@@ -1917,9 +1959,15 @@ void CBasePlayer::VR_TouchWorld( void )
 		{
 			g_vrtouch.pressed[h] = NULL;
 			g_vrtouch.grabbed[h] = NULL;
+			g_vrtouch.crate[h] = NULL;
 			g_vrtouch.grip_was_down[h] = FALSE;
 		}
 		g_vrtouch.scan_target = NULL;
+		if( g_vrtouch.slowed )
+		{
+			g_engfuncs.pfnSetClientMaxspeed( edict(), 0.0f );
+			g_vrtouch.slowed = FALSE;
+		}
 		return;
 	}
 
@@ -1928,6 +1976,13 @@ void CBasePlayer::VR_TouchWorld( void )
 	{
 		if( FClassnameIs( ent->pev, "func_button" ) || VR_IsGrabbable( ent ) || VR_IsCharger( ent ))
 			nearby[count++] = ent;
+		else if( FClassnameIs( ent->pev, "func_pushable" ) && ent->pev->solid != SOLID_NOT )
+		{
+			if( crate_count < VR_MAX_ITEMS )
+				crates[crate_count++] = ent;
+		}
+		else if( item_count < VR_MAX_ITEMS && VR_IsPickup( ent ))
+			items[item_count++] = ent;
 	}
 
 	for( int h = 0; h < 2; h++ )
@@ -1942,11 +1997,14 @@ void CBasePlayer::VR_TouchWorld( void )
 		{
 			g_vrtouch.pressed[h] = NULL;
 			g_vrtouch.grabbed[h] = NULL;
+			g_vrtouch.crate[h] = NULL;
 			g_vrtouch.grip_was_down[h] = FALSE;
 			continue;
 		}
 
 		p = pev->origin + Vector( points[h][0]->value, points[h][1]->value, points[h][2]->value );
+		touch[h] = p;
+		tracked[h] = reach[h][2] ? pev->origin + Vector( reach[h][0]->value, reach[h][1]->value, reach[h][2]->value ) : p;
 
 		// another hand's lever already fired or someone else moved it: let go
 		if( held && g_vrtouch.grab_kind[h] != VR_GRAB_MOMENTARY && held->pev->avelocity != g_vecZero )
@@ -1954,9 +2012,21 @@ void CBasePlayer::VR_TouchWorld( void )
 
 		if( held )
 			VR_TurnGrabbed( h, p, grip );
-		else if( grip && !g_vrtouch.grip_was_down[h] )
-			VR_GrabNearby( h, p, nearby, count );
+		else if( grip && !g_vrtouch.grip_was_down[h] && !g_vrtouch.crate[h] )
+		{
+			// a fresh grip: an item first, then a lever or wheel, then a crate
+			if( !VR_PickUpNearby( h, p, items, item_count ))
+			{
+				VR_GrabNearby( h, p, nearby, count );
+				if( !g_vrtouch.grabbed[h] )
+					VR_GrabCrate( h, p, tracked[h], crates, crate_count );
+			}
+		}
 		g_vrtouch.grip_was_down[h] = grip;
+
+		// a hand holding a crate presses nothing (VR_MoveCrates moves it)
+		if( g_vrtouch.crate[h] )
+			continue;
 
 		// chargers: a free hand resting on one charges, as long as it stays
 		if( !g_vrtouch.grabbed[h] && ( flags & ( 16 << h )))
@@ -2018,7 +2088,195 @@ void CBasePlayer::VR_TouchWorld( void )
 	g_vrtouch.last_health = pev->health;
 	g_vrtouch.last_armor = pev->armorvalue;
 
+	VR_MoveCrates( flags, touch, tracked, crates, crate_count );
 	VR_ScanRetina( nearby, count );
+}
+
+/*
+VR_PickUpNearby: a fresh grip with a free hand at p picks up the nearest
+item within reach, by touching it as walking over it would. TRUE if the
+game took it.
+*/
+BOOL CBasePlayer::VR_PickUpNearby( int h, const Vector &p, CBaseEntity **items, int count )
+{
+	static cvar_t *haptic;
+	CBaseEntity *item = NULL;
+	float best = 1e9f;
+
+	if( !haptic )
+		haptic = CVAR_GET_POINTER( "vr_touch_haptic" );
+
+	for( int i = 0; i < count; i++ )
+	{
+		float d = VR_BoxDistance( p, items[i]->pev->absmin, items[i]->pev->absmax );
+		float r = items[i]->pev->size.Length() < 4.0f ? VR_PICKUP_REACH_POINT : VR_PICKUP_REACH;
+
+		if( d <= r && d < best && VR_IsPickup( items[i] ))
+		{
+			item = items[i];
+			best = d;
+		}
+	}
+	if( !item )
+		return FALSE;
+
+	item->Touch( this );
+	// taken: removed, hidden (a weapon in the inventory) or now owned
+	if( !FBitSet( item->pev->flags, FL_KILLME ) && !FBitSet( item->pev->effects, EF_NODRAW ) && FNullEnt( item->pev->owner ))
+	{
+		ALERT( at_aiconsole, "VR: the %s hand can't take %s\n", h ? "right" : "left", STRING( item->pev->classname ));
+		return FALSE;
+	}
+	ALERT( at_aiconsole, "VR: the %s hand picked up %s\n", h ? "right" : "left", STRING( item->pev->classname ));
+	VR_Pulse( haptic, 1 << h );
+	return TRUE;
+}
+
+/*
+VR_GrabCrate: a fresh grip with a free hand at p (drawn) takes hold of a
+crate within VR_GRAB_REACH; the point kept under the hand is the
+controller's (tracked), so taking hold doesn't move it.
+*/
+void CBasePlayer::VR_GrabCrate( int h, const Vector &p, const Vector &tracked, CBaseEntity **crates, int count )
+{
+	static cvar_t *haptic;
+
+	if( !haptic )
+		haptic = CVAR_GET_POINTER( "vr_touch_haptic" );
+
+	for( int i = 0; i < count; i++ )
+	{
+		CBaseEntity *crate = crates[i];
+
+		if( VR_BoxDistance( p, crate->pev->absmin, crate->pev->absmax ) > VR_GRAB_REACH
+			&& VR_BoxDistance( tracked, crate->pev->absmin, crate->pev->absmax ) > VR_GRAB_REACH )
+			continue;
+		// not one the player stands on
+		if( FBitSet( pev->flags, FL_ONGROUND ) && pev->groundentity == crate->edict())
+			continue;
+
+		g_vrtouch.crate[h] = crate;
+		g_vrtouch.crate_local[h] = tracked - crate->pev->origin;
+		VR_Pulse( haptic, 1 << h );
+		ALERT( at_aiconsole, "VR: the %s hand took hold of %s %s\n", h ? "right" : "left", STRING( crate->pev->classname ), STRING( crate->pev->targetname ));
+		return;
+	}
+}
+
+/*
+VR_MoveCrates: the crates the hands hold follow them, and free hands
+pushed into crates push them, as described above VR_TouchWorld. touch is
+each hand's drawn touch point, tracked the same at the controller.
+*/
+void CBasePlayer::VR_MoveCrates( int flags, const Vector *touch, const Vector *tracked, CBaseEntity **crates, int count )
+{
+	static cvar_t *haptic;
+	CBaseEntity *moved[2] = { NULL, NULL };
+	Vector move[2];
+	int hands[2] = { 0, 0 }, bits[2] = { 0, 0 }, n = 0;
+	float maxspeed = 0.0f;
+
+	if( !haptic )
+		haptic = CVAR_GET_POINTER( "vr_touch_haptic" );
+
+	for( int h = 0; h < 2; h++ )
+	{
+		CBaseEntity *crate = g_vrtouch.crate[h];
+		const char *why = NULL;
+		Vector want;
+		int i;
+
+		if( !crate )
+			continue;
+		if( !( flags & ( 1 << h )) || !( flags & ( 16 << h )))
+			why = "hand busy";
+		else if( !( flags & ( 4 << h )))
+			why = "grip opened";
+		else if( crate->pev->solid == SOLID_NOT || FBitSet( crate->pev->effects, EF_NODRAW ))
+			why = "gone";
+		else if( FBitSet( pev->flags, FL_ONGROUND ) && pev->groundentity == crate->edict())
+			why = "standing on it";
+		else if(( tracked[h] - ( crate->pev->origin + g_vrtouch.crate_local[h] )).Length() > VR_CRATE_BREAK )
+			why = "pulled away";
+		if( why )
+		{
+			ALERT( at_aiconsole, "VR: the %s hand let go of %s (%s)\n", h ? "right" : "left", STRING( crate->pev->classname ), why );
+			g_vrtouch.crate[h] = NULL;
+			continue;
+		}
+
+		// where the crate has to go for the held point to be under the controller
+		want = tracked[h] - g_vrtouch.crate_local[h] - crate->pev->origin;
+		for( i = 0; i < n && moved[i] != crate; i++ )
+			;
+		if( i == n )
+		{
+			moved[n] = crate;
+			move[n] = g_vecZero;
+			n++;
+		}
+		move[i] = move[i] + want;
+		hands[i]++;
+		bits[i] |= 4 << h;
+	}
+
+	// the player walks no faster than a held crate can follow
+	for( int i = 0; i < n; i++ )
+	{
+		float speed = VR_PushableSpeed( moved[i], hands[i] );
+
+		if( maxspeed == 0.0f || speed < maxspeed )
+			maxspeed = Q_max( speed, 1.0f );
+	}
+
+	// free hands pushed into a crate push it by how far the controller went past it
+	for( int h = 0; h < 2 && n < 2; h++ )
+	{
+		Vector gap;
+
+		if( g_vrtouch.crate[h] || g_vrtouch.grabbed[h] || !( flags & ( 1 << h )) || !( flags & ( 16 << h )))
+			continue;
+		gap = tracked[h] - touch[h];
+		gap.z = 0.0f;
+		if( gap.Length() < VR_CRATE_PUSH_MIN )
+			continue;
+
+		for( int c = 0; c < count; c++ )
+		{
+			CBaseEntity *crate = crates[c];
+			Vector center = ( crate->pev->absmin + crate->pev->absmax ) * 0.5f;
+			int i;
+
+			if( VR_BoxDistance( touch[h], crate->pev->absmin, crate->pev->absmax ) > VR_TOUCH_MARGIN
+				|| DotProduct( gap, center - touch[h] ) <= 0.0f )
+				continue;
+			if( FBitSet( pev->flags, FL_ONGROUND ) && pev->groundentity == crate->edict())
+				continue;
+			for( i = 0; i < n && moved[i] != crate; i++ )
+				;
+			if( i < n )
+				break; // held by the other hand: that wins
+			moved[n] = crate;
+			move[n] = gap;
+			hands[n] = 1;
+			bits[n] = 4 << h;
+			n++;
+			break;
+		}
+	}
+
+	for( int i = 0; i < n; i++ )
+	{
+		// two hands on it: where both want it, on average
+		if( hands[i] > 1 )
+			move[i] = move[i] * ( 1.0f / hands[i] );
+		if( VR_PushableDrag( moved[i], move[i], hands[i] ))
+			VR_Pulse( haptic, bits[i] );
+	}
+
+	if( pev->maxspeed != maxspeed )
+		g_engfuncs.pfnSetClientMaxspeed( edict(), maxspeed );
+	g_vrtouch.slowed = maxspeed != 0.0f;
 }
 
 /*
