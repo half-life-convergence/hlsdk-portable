@@ -30,6 +30,10 @@ BOOL VR_ReloadAllowed( CBasePlayer *pPlayer );
 // The engine sends this impulse when the weapon hand's reload button
 // drops the magazine (CBasePlayerWeapon::VR_EjectMagazine, server only).
 #define VR_IMPULSE_EJECT 210
+
+// ... and this one when the next weapon button is held: put the weapon
+// away, or with empty hands draw the last one (CBasePlayer::VR_ToggleHolster)
+#define VR_IMPULSE_HOLSTER 211
 extern int gmsgWeapPickup;
 
 void DeactivateSatchels( CBasePlayer *pOwner );

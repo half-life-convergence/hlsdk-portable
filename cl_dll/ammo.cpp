@@ -232,6 +232,7 @@ DECLARE_MESSAGE( m_Ammo, WeapPickup )    // flashes a weapon pickup record
 DECLARE_MESSAGE( m_Ammo, HideWeapon )	// hides the weapon, ammo, and crosshair displays temporarily
 DECLARE_MESSAGE( m_Ammo, ItemPickup )
 
+DECLARE_COMMAND( m_Ammo, VRNextWeapon )
 DECLARE_COMMAND( m_Ammo, Slot1 )
 DECLARE_COMMAND( m_Ammo, Slot2 )
 DECLARE_COMMAND( m_Ammo, Slot3 )
@@ -277,6 +278,7 @@ int CHudAmmo::Init( void )
 	HOOK_COMMAND( "cancelselect", Close );
 	HOOK_COMMAND( "invnext", NextWeapon );
 	HOOK_COMMAND( "invprev", PrevWeapon );
+	HOOK_COMMAND( "vr_nextweapon", VRNextWeapon );
 
 	Reset();
 
@@ -797,6 +799,31 @@ void CHudAmmo::UserCmd_NextWeapon( void )
 		slot = 0;  // start looking from the first slot again
 	}
 
+	gpActiveSel = NULL;
+}
+
+// Half-Life: Convergence VR: the controller's next weapon button switches
+// at once. The weapon menu invnext opens isn't drawn in the headset, so
+// waiting for fire to pick from it left the button doing nothing visible.
+void CHudAmmo::UserCmd_VRNextWeapon( void )
+{
+	UserCmd_NextWeapon();
+
+	if( !gpActiveSel || gpActiveSel == (WEAPON *)1 )
+	{
+		gpActiveSel = NULL;
+		return;
+	}
+
+	gEngfuncs.Con_DPrintf( "VR: next weapon %s (from %s)\n", gpActiveSel->szName, m_pWeapon ? m_pWeapon->szName : "empty hands" );
+	if( gpActiveSel != m_pWeapon )
+	{
+		ServerCmd( gpActiveSel->szName );
+		g_weaponselect = gpActiveSel->iId;
+		PlaySound( "common/wpn_select.wav", 1 );
+	}
+
+	gpLastSel = gpActiveSel;
 	gpActiveSel = NULL;
 }
 

@@ -270,6 +270,7 @@ public:
 	void SelectPrevItem( int iItem );
 	void SelectNextItem( int iItem );
 	void SelectLastItem(void);
+	void VR_ToggleHolster( void ); // VR: empty hands, or back to the last weapon
 	void SelectItem(const char *pstr);
 	void ItemPreFrame( void );
 	void ItemPostFrame( void );

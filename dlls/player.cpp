@@ -3559,6 +3559,59 @@ void CBasePlayer::SelectLastItem( void )
 	m_pActiveItem->UpdateItemInfo();
 }
 
+/*
+VR_ToggleHolster
+
+Half-Life: Convergence VR: holding the next weapon button. With a weapon
+out, it's put away and the hands are empty (the weapon is remembered as the
+last item). With empty hands, the last weapon comes back, or the first one
+that can be drawn when there's none. The HUD hears of the empty hands
+through UpdateClientData's CurWeapon message, as before the first pickup.
+*/
+void CBasePlayer::VR_ToggleHolster( void )
+{
+	if( m_pActiveItem )
+	{
+		if( !m_pActiveItem->CanHolster() )
+			return;
+
+		ResetAutoaim();
+		m_pActiveItem->Holster();
+		m_pLastItem = m_pActiveItem;
+		m_pActiveItem = NULL;
+		pev->viewmodel = 0;
+		pev->weaponmodel = 0;
+
+		// the HUD forgets the weapon (its own update only says it's no longer current)
+		MESSAGE_BEGIN( MSG_ONE, gmsgCurWeapon, NULL, pev );
+			WRITE_BYTE( 0 );
+			WRITE_BYTE( 0 );
+			WRITE_BYTE( 0 );
+		MESSAGE_END();
+		ALERT( at_aiconsole, "VR: weapon put away\n" );
+		return;
+	}
+
+	if( m_pLastItem && m_pLastItem->CanDeploy() )
+	{
+		ALERT( at_aiconsole, "VR: drawing %s again\n", STRING( m_pLastItem->pev->classname ));
+		SelectLastItem();
+		return;
+	}
+
+	for( int i = 0; i < MAX_ITEM_TYPES; i++ )
+	{
+		for( CBasePlayerItem *pItem = m_rgpPlayerItems[i]; pItem; pItem = pItem->m_pNext )
+		{
+			if( pItem->CanDeploy() )
+			{
+				SelectItem( STRING( pItem->pev->classname ));
+				return;
+			}
+		}
+	}
+}
+
 //==============================================
 // HasWeapons - do I have any weapons at all?
 //==============================================
@@ -3837,6 +3890,10 @@ void CBasePlayer::ImpulseCommands()
 		// Half-Life: Convergence VR: the weapon hand's button drops the magazine
 		if( m_pActiveItem && m_pActiveItem->GetWeaponPtr( ) && gpGlobals->maxClients == 1 )
 			( (CBasePlayerWeapon *)m_pActiveItem->GetWeaponPtr( ))->VR_EjectMagazine( );
+		break;
+	case VR_IMPULSE_HOLSTER:
+		if( gpGlobals->maxClients == 1 )
+			VR_ToggleHolster( );
 		break;
 	case 201:
 		// paint decal
