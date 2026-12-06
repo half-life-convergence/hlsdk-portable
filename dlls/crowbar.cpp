@@ -379,7 +379,7 @@ faster than vr_melee_speed:
 
 A hit does the original swing's damage (DMG_CLUB, so crowbar-only
 breakables break) scaled by how fast the head moved, VR_MELEE_MIN_SCALE
-to VR_MELEE_MAX_SCALE of it, pushed along the swing, with the original
+to VR_MELEE_MAX_SCALE of it, pushed along the swing (VR_MELEE_FULL_SPEED does the original's), with the original
 sounds and the dent right away (the original waits for its animation).
 The same thing can't be hit again for VR_MELEE_SAME_DELAY, anything else
 for VR_MELEE_OTHER_DELAY. The right controller gets a hard knock.
@@ -390,7 +390,7 @@ only added to, so nothing is allocated.
 #if !CLIENT_DLL
 #define VR_MELEE_POINT       64    // vr_touch_flags: the vr_melee_* point is valid
 #define VR_MELEE_KNOCK       32    // vr_touch_haptic: a hard knock in the right hand
-#define VR_MELEE_FULL_SPEED  4.0f  // metres a second of the head that does the original swing's damage
+#define VR_MELEE_FULL_SPEED  10.0f // metres a second of the head that does the original swing's damage (real swings reach 10-25)
 #define VR_MELEE_MIN_SCALE   0.5f
 #define VR_MELEE_MAX_SCALE   1.5f
 #define VR_MELEE_SAME_DELAY  0.4f  // seconds before the thing just hit can be hit again
@@ -435,6 +435,17 @@ void CCrowbar::VR_Melee( void )
 		return;
 	}
 
+	// server time starts over on every level (changelevel, load): forget the
+	// last level's swing and hit, or every frame looks paused and the hit
+	// delay waits for the old level's time
+	if( gpGlobals->time < g_vrmelee.prev_time || gpGlobals->time < g_vrmelee.last_hit_time )
+	{
+		g_vrmelee.prev_valid = FALSE;
+		g_vrmelee.prev_time = 0.0f;
+		g_vrmelee.last_hit = NULL;
+		g_vrmelee.last_hit_time = -VR_MELEE_SAME_DELAY;
+	}
+
 	dt = gpGlobals->time - g_vrmelee.prev_time;
 	if( g_vrmelee.prev_valid && dt <= 0.0f )
 		return; // no time has passed (paused)
@@ -468,8 +479,15 @@ void CCrowbar::VR_Melee( void )
 	}
 	else if( tr.flFraction < 1.0f )
 	{
+		CBaseEntity *pHit = CBaseEntity::Instance( tr.pHit );
+
+		// something else in between blocks it; on the same monster the grip's
+		// line may well meet it elsewhere first (its front), but the same
+		// brush (a wall) has to be met at the hit point itself, or the swing
+		// came round through the wall
 		UTIL_TraceLine( grip, tr.vecEndPos, dont_ignore_monsters, ignore, &check );
-		if( check.flFraction < 1.0f && ( check.pHit != tr.pHit || ( check.vecEndPos - tr.vecEndPos ).Length() > VR_MELEE_SEE_SLACK ))
+		if( check.flFraction < 1.0f && ( check.pHit != tr.pHit
+			|| (( !pHit || pHit->IsBSPModel() ) && ( check.vecEndPos - tr.vecEndPos ).Length() > VR_MELEE_SEE_SLACK )))
 			tr.flFraction = 1.0f;
 	}
 
