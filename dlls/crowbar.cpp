@@ -420,11 +420,16 @@ static struct
 	BOOL    prev_valid;
 	EHANDLE last_hit;
 	float   last_hit_time;
+	BOOL    swish_down; // the head is over VR_MELEE_SWISH_SPEED: this swing already swished
+	float   swish_time;
 	BOOL    wall_armed; // the head has been out of the walls since the last wall hit
 } g_vrmelee;
 
 // the head of a crowbar waved back and forth easily passes 6-8 m/s (it's far
 // out from the wrist), while a real swing measures 10-25
+#define VR_MELEE_SWISH_SPEED 13.0f // metres a second of the head that swishes (the original miss sound)...
+#define VR_MELEE_SWISH_REARM 5.0f  // ... once, until it slows below this
+#define VR_MELEE_SWISH_DELAY 0.5f  // seconds between swishes
 
 // the point of an entity's box (shrunk by the unit the engine pads it with) nearest to p
 static float VR_MeleeBoxPoint( const Vector &p, CBaseEntity *e, Vector &nearest )
@@ -554,6 +559,8 @@ void CCrowbar::VR_Melee( void )
 		g_vrmelee.prev_time = 0.0f;
 		g_vrmelee.last_hit = NULL;
 		g_vrmelee.last_hit_time = -VR_MELEE_SAME_DELAY;
+		g_vrmelee.swish_down = FALSE;
+		g_vrmelee.swish_time = -VR_MELEE_SWISH_DELAY;
 		g_vrmelee.wall_armed = FALSE;
 	}
 
@@ -585,6 +592,18 @@ void CCrowbar::VR_Melee( void )
 		UTIL_TraceLine( grip, head + dir.Normalize() * VR_MELEE_REARM_GAP, ignore_monsters, ignore, &check );
 		if( !check.fStartSolid && !check.fAllSolid && check.flFraction >= 1.0f )
 			g_vrmelee.wall_armed = TRUE;
+	}
+
+	// the swing swishes through the air (the original miss sound, pitched up by speed);
+	// a hit's sound on CHAN_ITEM plays over it
+	if( speed < VR_MELEE_SWISH_REARM )
+		g_vrmelee.swish_down = FALSE;
+	else if( speed >= VR_MELEE_SWISH_SPEED && !g_vrmelee.swish_down && gpGlobals->time >= g_vrmelee.swish_time + VR_MELEE_SWISH_DELAY )
+	{
+		g_vrmelee.swish_down = TRUE;
+		g_vrmelee.swish_time = gpGlobals->time;
+		EMIT_SOUND_DYN( ENT( m_pPlayer->pev ), CHAN_WEAPON, "weapons/cbar_miss1.wav", Q_min( 1.0f, 0.4f + speed / 40.0f ),
+			ATTN_NORM, 0, 94 + (int)Q_min( 12.0f, speed - VR_MELEE_SWISH_SPEED ) + RANDOM_LONG( 0, 6 ));
 	}
 
 	if( speed < ( min_speed ? min_speed->value : 2.0f ))
