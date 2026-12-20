@@ -2334,8 +2334,10 @@ static void VR_PublishSnaps( int flags, const Vector &origin )
 
 void CBasePlayer::VR_TouchWorld( void )
 {
-	static cvar_t *flags_cvar, *haptic, *points[2][3], *reach[2][3], *reach_angles[2][3];
+	static cvar_t *flags_cvar, *haptic, *points[2][3], *reach[2][3], *reach_angles[2][3], *pick_cvar;
 	static float last_time;
+	CBaseEntity *pick = NULL; // the pickup a free hand is locked on to (the engine outlines it)
+	float pick_distance = 1e9f;
 	CBaseEntity *nearby[32], *items[VR_MAX_ITEMS], *crates[VR_MAX_ITEMS];
 	int count = 0, item_count = 0, crate_count = 0, flags;
 	Vector touch[2], tracked[2];
@@ -2351,6 +2353,7 @@ void CBasePlayer::VR_TouchWorld( void )
 
 		flags_cvar = CVAR_GET_POINTER( "vr_touch_flags" );
 		haptic = CVAR_GET_POINTER( "vr_touch_haptic" );
+		pick_cvar = CVAR_GET_POINTER( "vr_pick_target" );
 		for( int h = 0; h < 2; h++ )
 			for( int i = 0; i < 3; i++ )
 			{
@@ -2373,6 +2376,8 @@ void CBasePlayer::VR_TouchWorld( void )
 	g_vr_hands_only = flags && gpGlobals->maxClients == 1 && IsAlive() && points[0][0] && points[1][2];
 	if( !g_vr_hands_only )
 	{
+		if( pick_cvar )
+			pick_cvar->value = 0.0f;
 		g_vrtouch.last_health = pev->health;
 		g_vrtouch.last_armor = pev->armorvalue;
 		for( int h = 0; h < 2; h++ )
@@ -2439,6 +2444,19 @@ void CBasePlayer::VR_TouchWorld( void )
 		p = pev->origin + Vector( points[h][0]->value, points[h][1]->value, points[h][2]->value );
 		touch[h] = p;
 		tracked[h] = reach[h][2] ? pev->origin + Vector( reach[h][0]->value, reach[h][1]->value, reach[h][2]->value ) : p;
+
+		// a free hand is locked on to the nearest pickup in reach, which glows
+		if( !g_vrtouch.grabbed[h] && !g_vrtouch.crate[h] && ( flags & ( 16 << h )))
+		{
+			float d;
+			CBaseEntity *found = VR_FindPickup( p, items, item_count, &d );
+
+			if( found && d < pick_distance )
+			{
+				pick = found;
+				pick_distance = d;
+			}
+		}
 
 		// another hand's lever already fired or someone else moved it: let go
 		if( held && g_vrtouch.grab_kind[h] != VR_GRAB_MOMENTARY && held->pev->avelocity != g_vecZero )
@@ -2549,6 +2567,9 @@ void CBasePlayer::VR_TouchWorld( void )
 	g_vrtouch.last_health = pev->health;
 	g_vrtouch.last_armor = pev->armorvalue;
 
+	if( pick_cvar )
+		pick_cvar->value = pick ? (float)ENTINDEX( pick->edict()) : 0.0f;
+
 	VR_ApplyPushes( this, haptic );
 	VR_MoveCrates( flags, touch, tracked, crates, crate_count );
 	VR_ScanRetina( nearby, count );
@@ -2592,11 +2613,39 @@ game took it.
 BOOL CBasePlayer::VR_PickUpNearby( int h, const Vector &p, CBaseEntity **items, int count )
 {
 	static cvar_t *haptic;
-	CBaseEntity *item = NULL;
-	float best = 1e9f;
+	CBaseEntity *item = VR_FindPickup( p, items, count, NULL );
 
 	if( !haptic )
 		haptic = CVAR_GET_POINTER( "vr_touch_haptic" );
+
+	if( !item )
+		return FALSE;
+
+	g_vr_hand_touch = TRUE;
+	item->Touch( this );
+	g_vr_hand_touch = FALSE;
+	// taken: removed, hidden (a weapon in the inventory) or now owned
+	if( !FBitSet( item->pev->flags, FL_KILLME ) && !FBitSet( item->pev->effects, EF_NODRAW ) && FNullEnt( item->pev->owner ))
+	{
+		ALERT( at_aiconsole, "VR: the %s hand can't take %s\n", h ? "right" : "left", STRING( item->pev->classname ));
+		return FALSE;
+	}
+	ALERT( at_aiconsole, "VR: the %s hand picked up %s\n", h ? "right" : "left", STRING( item->pev->classname ));
+	VR_Pulse( haptic, 1 << h );
+	return TRUE;
+}
+
+/*
+VR_FindPickup: the pickup a free hand at p is locked on to: the nearest one
+within its reach (VR_PICKUP_REACH_FAR with a clear line), or NULL. The grab
+(VR_PickUpNearby) and the glowing outline the engine draws on it (the
+vr_pick_target cvar) both go by this, so what glows is what a grip takes.
+distance, if given, gets how far it is.
+*/
+CBaseEntity *CBasePlayer::VR_FindPickup( const Vector &p, CBaseEntity **items, int count, float *distance )
+{
+	CBaseEntity *item = NULL;
+	float best = 1e9f;
 
 	for( int i = 0; i < count; i++ )
 	{
@@ -2623,21 +2672,9 @@ BOOL CBasePlayer::VR_PickUpNearby( int h, const Vector &p, CBaseEntity **items, 
 			best = d;
 		}
 	}
-	if( !item )
-		return FALSE;
-
-	g_vr_hand_touch = TRUE;
-	item->Touch( this );
-	g_vr_hand_touch = FALSE;
-	// taken: removed, hidden (a weapon in the inventory) or now owned
-	if( !FBitSet( item->pev->flags, FL_KILLME ) && !FBitSet( item->pev->effects, EF_NODRAW ) && FNullEnt( item->pev->owner ))
-	{
-		ALERT( at_aiconsole, "VR: the %s hand can't take %s\n", h ? "right" : "left", STRING( item->pev->classname ));
-		return FALSE;
-	}
-	ALERT( at_aiconsole, "VR: the %s hand picked up %s\n", h ? "right" : "left", STRING( item->pev->classname ));
-	VR_Pulse( haptic, 1 << h );
-	return TRUE;
+	if( distance )
+		*distance = best;
+	return item;
 }
 
 /*

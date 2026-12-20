@@ -288,6 +288,7 @@ public:
 	void VR_TurnGrabbed( int hand, const Vector &point, BOOL grip );
 	void VR_ScanRetina( CBaseEntity **nearby, int count ); // VR: retinal scanners are used by looking into them
 	void VR_TouchDoors( int hand, const Vector &point ); // VR: touch doors open by hand, not by body
+	CBaseEntity *VR_FindPickup( const Vector &point, CBaseEntity **items, int count, float *distance ); // VR: the pickup a hand is locked on to
 	BOOL VR_PickUpNearby( int hand, const Vector &point, CBaseEntity **items, int count ); // VR: items picked up by hand
 	void VR_GrabCrate( int hand, const Vector &point, const Vector &tracked, CBaseEntity **crates, int count ); // VR: crates dragged by hand
 	void VR_MoveCrates( int flags, const Vector *touch, const Vector *tracked, CBaseEntity **crates, int count );
