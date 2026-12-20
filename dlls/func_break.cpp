@@ -905,6 +905,8 @@ void CPushable::Use( CBaseEntity *pActivator, CBaseEntity *pCaller, USE_TYPE use
 		Move( pActivator, 0 );
 }
 
+extern BOOL g_vr_hands_only; // player.cpp: the player has VR hands
+
 void CPushable::Touch( CBaseEntity *pOther )
 {
 	if( FClassnameIs( pOther->pev, "worldspawn" ) )
@@ -930,6 +932,11 @@ void CPushable::Move( CBaseEntity *pOther, int push )
 
 	if( pOther->IsPlayer() )
 	{
+		// Half-Life: Convergence VR: the body doesn't push or pull crates,
+		// the hands do (VR_PushableDrag, from CBasePlayer::VR_MoveCrates)
+		if( g_vr_hands_only )
+			return;
+
 		if( pushablemode.value == -1 )
 		{
 			// Don't push unless the player is pushing forward and NOT use (pull)

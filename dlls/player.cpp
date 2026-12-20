@@ -1802,6 +1802,11 @@ static struct
 	float   point_w[2]; // how much each free hand points its finger, near a button
 } g_vrtouch;
 
+// The player has VR hands (set every frame by VR_TouchWorld): the body then
+// neither opens touch doors (DoorTouch) nor pushes crates (CPushable::Move).
+BOOL g_vr_hands_only = FALSE;
+extern BOOL g_vr_hand_touch; // doors.cpp: a hand is doing the touching
+
 // func_pushable moved by hand, in func_break.cpp
 float VR_PushableSpeed( CBaseEntity *crate, int hands );
 BOOL VR_PushableDrag( CBaseEntity *crate, const Vector &move, int hands );
@@ -2353,7 +2358,8 @@ void CBasePlayer::VR_TouchWorld( void )
 	last_time = gpGlobals->time;
 
 	flags = flags_cvar ? (int)flags_cvar->value : 0;
-	if( !flags || gpGlobals->maxClients != 1 || !IsAlive() || !points[0][0] || !points[1][2] )
+	g_vr_hands_only = flags && gpGlobals->maxClients == 1 && IsAlive() && points[0][0] && points[1][2];
+	if( !g_vr_hands_only )
 	{
 		g_vrtouch.last_health = pev->health;
 		g_vrtouch.last_armor = pev->armorvalue;
@@ -2485,6 +2491,10 @@ void CBasePlayer::VR_TouchWorld( void )
 			}
 		}
 
+		// doors that open by touch: a free hand touching one opens it, the body doesn't (DoorTouch)
+		if( flags & ( 16 << h ))
+			VR_TouchDoors( h, p );
+
 		// buttons that move are pushed in by the controller's touch point (the drawn hand stops at their face)
 		if( !g_vrtouch.pressed[h] && VR_PushButton( this, h, tracked[h], nearby, count, haptic ))
 			continue;
@@ -2531,6 +2541,35 @@ void CBasePlayer::VR_TouchWorld( void )
 	VR_MoveCrates( flags, touch, tracked, crates, crate_count );
 	VR_ScanRetina( nearby, count );
 	VR_PublishSnaps( flags, pev->origin );
+}
+
+/*
+VR_TouchDoors: a free hand whose touch point p is within VR_TOUCH_MARGIN of
+a func_door or func_door_rotating touches it as the body would have, which
+opens it if DoorTouch allows (not use-only, not a button's target). Scans by
+class, because a wide door's center can be further than VR_TOUCH_SEARCH.
+*/
+void CBasePlayer::VR_TouchDoors( int h, const Vector &p )
+{
+	static const char *const classes[2] = { "func_door", "func_door_rotating" };
+	static cvar_t *haptic;
+
+	if( !haptic )
+		haptic = CVAR_GET_POINTER( "vr_touch_haptic" );
+
+	for( int c = 0; c < 2; c++ )
+	{
+		CBaseEntity *door = NULL;
+
+		while(( door = UTIL_FindEntityByClassname( door, classes[c] )) != NULL )
+		{
+			if( VR_BoxDistance( p, door->pev->absmin, door->pev->absmax ) > VR_TOUCH_MARGIN )
+				continue;
+			g_vr_hand_touch = TRUE;
+			door->Touch( this );
+			g_vr_hand_touch = FALSE;
+		}
+	}
 }
 
 /*

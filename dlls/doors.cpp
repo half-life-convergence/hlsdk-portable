@@ -518,10 +518,19 @@ void CBaseDoor::Precache( void )
 //
 // Doors not tied to anything (e.g. button, another door) can be touched, to make them activate.
 //
+// Half-Life: Convergence VR: while the player has VR hands, the body no
+// longer opens doors; a free hand touching one does (CBasePlayer::VR_TouchWorld
+// in player.cpp, which sets g_vr_hand_touch around its call).
+extern BOOL g_vr_hands_only;
+BOOL g_vr_hand_touch = FALSE;
+
 void CBaseDoor::DoorTouch( CBaseEntity *pOther )
 {
 	// Ignore touches by anything but players
 	if( !pOther->IsPlayer() )
+		return;
+
+	if( g_vr_hands_only && !g_vr_hand_touch )
 		return;
 
 	// If door has master, and it's not ready to trigger, 
