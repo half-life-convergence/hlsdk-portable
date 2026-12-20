@@ -1709,7 +1709,10 @@ head's center and forward, as the vr_touch_* and vr_head_* cvar values
 - Items (item_*, ammo_*, weapon_*, weaponbox) are picked up by a free hand
   gripping within VR_PICKUP_REACH of one (VR_PickUpNearby): it's touched
   as walking over it would, so the game decides, with its own sound.
-  Walking over them still works.
+  Weapons, ammo and weapon boxes are taken by hand only, from up to
+  VR_PICKUP_REACH_FAR away with a clear line, so nobody has to reach the
+  floor; walking over them does nothing (g_vr_hands_only). The other items
+  (health, armor, suit, long jump) still work by walking over them.
 - Crates (func_pushable) move by hand (VR_MoveCrates). A free hand pushed
   into one pushes it by how far the controller went past its surface (the
   drawn hand stops there; the engine's vr_reach_* values are the
@@ -1756,6 +1759,7 @@ haptic one is only added to, so nothing is allocated per frame.
 #define VR_SCAN_TIME     0.4f   // ... for this long uses it
 #define VR_SCAN_RELEASE  24.0f  // ... once, until the head is this far from it
 #define VR_PICKUP_REACH  6.0f   // a gripping free hand this close to an item picks it up...
+#define VR_PICKUP_REACH_FAR 30.0f // weapons and ammo: a gripping free hand this close (about 75 cm), with a clear line, takes them; the body never does
 #define VR_PICKUP_REACH_POINT 12.0f // ... or this close to one with no size (weapons: the box is the origin)
 #define VR_CRATE_BREAK   32.0f  // a hand this far from the point of a crate it holds lets go
 #define VR_CRATE_PUSH_MIN 0.5f  // the controller this far past a crate's surface pushes it
@@ -1842,6 +1846,14 @@ static BOOL VR_IsPickup( CBaseEntity *ent )
 	if( ent->pev->solid != SOLID_TRIGGER || FBitSet( ent->pev->effects, EF_NODRAW ) || !FNullEnt( ent->pev->owner ))
 		return FALSE;
 	return !strncmp( name, "item_", 5 ) || !strncmp( name, "ammo_", 5 ) || !strncmp( name, "weapon_", 7 ) || !strcmp( name, "weaponbox" );
+}
+
+// weapons and ammo (and the weaponbox that holds them) are taken by hand only
+static BOOL VR_BodyTouchBlocked( CBaseEntity *ent )
+{
+	const char *name = STRING( ent->pev->classname );
+
+	return !strncmp( name, "ammo_", 5 ) || !strncmp( name, "weapon_", 7 ) || !strcmp( name, "weaponbox" );
 }
 
 static BOOL VR_IsCharger( CBaseEntity *ent )
@@ -2591,6 +2603,20 @@ BOOL CBasePlayer::VR_PickUpNearby( int h, const Vector &p, CBaseEntity **items, 
 		float d = VR_BoxDistance( p, items[i]->pev->absmin, items[i]->pev->absmax );
 		float r = items[i]->pev->size.Length() < 4.0f ? VR_PICKUP_REACH_POINT : VR_PICKUP_REACH;
 
+		if( VR_BodyTouchBlocked( items[i] ))
+		{
+			// weapons and ammo are grabbed from a short way off, so nobody has to
+			// reach down to the floor: but not through walls
+			TraceResult tr;
+
+			r = VR_PICKUP_REACH_FAR;
+			if( d > r || d >= best )
+				continue;
+			UTIL_TraceLine( p, ( items[i]->pev->absmin + items[i]->pev->absmax ) * 0.5f, ignore_monsters, edict(), &tr );
+			if( tr.flFraction < 1.0f )
+				continue;
+		}
+
 		if( d <= r && d < best && VR_IsPickup( items[i] ))
 		{
 			item = items[i];
@@ -2600,7 +2626,9 @@ BOOL CBasePlayer::VR_PickUpNearby( int h, const Vector &p, CBaseEntity **items, 
 	if( !item )
 		return FALSE;
 
+	g_vr_hand_touch = TRUE;
 	item->Touch( this );
+	g_vr_hand_touch = FALSE;
 	// taken: removed, hidden (a weapon in the inventory) or now owned
 	if( !FBitSet( item->pev->flags, FL_KILLME ) && !FBitSet( item->pev->effects, EF_NODRAW ) && FNullEnt( item->pev->owner ))
 	{
@@ -4862,7 +4890,10 @@ void CBasePlayer::GiveNamedItem( const char *pszName )
 	pent->v.spawnflags |= SF_NORESPAWN;
 
 	DispatchSpawn( pent );
+	// given by the game (give, impulse 101, game_player_equip), not picked up by the body
+	g_vr_hand_touch = TRUE;
 	DispatchTouch( pent, ENT( pev ) );
+	g_vr_hand_touch = FALSE;
 }
 
 CBaseEntity *FindEntityForward( CBaseEntity *pMe )

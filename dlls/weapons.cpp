@@ -570,10 +570,17 @@ CBaseEntity* CBasePlayerItem::Respawn( void )
 	return pNewWeapon;
 }
 
+// Half-Life: Convergence VR: weapons, ammo and weapon boxes are taken by a
+// hand (CBasePlayer::VR_PickUpNearby), not by walking over them
+extern BOOL g_vr_hands_only, g_vr_hand_touch;
+
 void CBasePlayerItem::DefaultTouch( CBaseEntity *pOther )
 {
 	// if it's not a player, ignore
 	if( !pOther->IsPlayer() )
+		return;
+
+	if( g_vr_hands_only && !g_vr_hand_touch )
 		return;
 
 	CBasePlayer *pPlayer = (CBasePlayer *)pOther;
@@ -1148,6 +1155,9 @@ void CBasePlayerAmmo::DefaultTouch( CBaseEntity *pOther )
 		return;
 	}
 
+	if( g_vr_hands_only && !g_vr_hand_touch )
+		return;
+
 	if( AddAmmo( pOther ) )
 	{
 		if( g_pGameRules->AmmoShouldRespawn( this ) == GR_AMMO_RESPAWN_YES )
@@ -1380,6 +1390,9 @@ void CWeaponBox::Touch( CBaseEntity *pOther )
 		// only players may touch a weaponbox.
 		return;
 	}
+
+	if( g_vr_hands_only && !g_vr_hand_touch )
+		return;
 
 	if( !pOther->IsAlive() )
 	{
