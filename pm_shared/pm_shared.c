@@ -3279,6 +3279,16 @@ static void PM_ClimbMove( void )
 
 	VectorSubtract( trace.endpos, pmove->origin, pmove->cmd.impact_position );
 	VectorCopy( trace.endpos, pmove->origin );
+
+	// the ladder's own step sound: PM_UpdateStepSound needs velocity, which a
+	// hanging player never has, so climb at the original ladder's walking pace
+	// (60 units a second) or faster to hear the rungs, every 350 ms like it
+	if( pmove->flTimeStepSound <= 0 && !( pmove->flags & FL_FROZEN ) && pmove->frametime > 0.0f
+		&& Length( pmove->cmd.impact_position ) >= 60.0f * pmove->frametime )
+	{
+		pmove->flTimeStepSound = 350;
+		PM_PlayStepSound( STEP_LADDER, 0.35f );
+	}
 }
 
 void PM_PlayerMove( qboolean server )
