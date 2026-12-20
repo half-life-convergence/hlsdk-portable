@@ -104,6 +104,8 @@ void CItem::Spawn( void )
 
 extern int gEvilImpulse101;
 
+extern BOOL g_vr_hands_only, g_vr_hand_touch; // player.cpp, doors.cpp
+
 void CItem::ItemTouch( CBaseEntity *pOther )
 {
 	// if it's not a player, ignore
@@ -111,6 +113,10 @@ void CItem::ItemTouch( CBaseEntity *pOther )
 	{
 		return;
 	}
+
+	// Half-Life: Convergence VR: taken by a hand (CBasePlayer::VR_PickUpNearby), not by walking over it
+	if( g_vr_hands_only && !g_vr_hand_touch )
+		return;
 
 	CBasePlayer *pPlayer = (CBasePlayer *)pOther;
 

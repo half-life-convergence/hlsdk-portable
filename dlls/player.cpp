@@ -1709,10 +1709,10 @@ head's center and forward, as the vr_touch_* and vr_head_* cvar values
 - Items (item_*, ammo_*, weapon_*, weaponbox) are picked up by a free hand
   gripping within VR_PICKUP_REACH of one (VR_PickUpNearby): it's touched
   as walking over it would, so the game decides, with its own sound.
-  Weapons, ammo and weapon boxes are taken by hand only, from up to
-  VR_PICKUP_REACH_FAR away with a clear line, so nobody has to reach the
-  floor; walking over them does nothing (g_vr_hands_only). The other items
-  (health, armor, suit, long jump) still work by walking over them.
+  Every pickup (health, armor, suit, long jump, weapons, ammo, weapon
+  boxes) is taken by hand only, from up to VR_PICKUP_REACH_FAR away with a
+  clear line, so nobody has to reach the floor; walking over them does
+  nothing (g_vr_hands_only).
 - Crates (func_pushable) move by hand (VR_MoveCrates). A free hand pushed
   into one pushes it by how far the controller went past its surface (the
   drawn hand stops there; the engine's vr_reach_* values are the
@@ -1848,12 +1848,12 @@ static BOOL VR_IsPickup( CBaseEntity *ent )
 	return !strncmp( name, "item_", 5 ) || !strncmp( name, "ammo_", 5 ) || !strncmp( name, "weapon_", 7 ) || !strcmp( name, "weaponbox" );
 }
 
-// weapons and ammo (and the weaponbox that holds them) are taken by hand only
+// every pickup (health, armor, suit, weapons, ammo, weapon boxes) is taken by hand only
 static BOOL VR_BodyTouchBlocked( CBaseEntity *ent )
 {
 	const char *name = STRING( ent->pev->classname );
 
-	return !strncmp( name, "ammo_", 5 ) || !strncmp( name, "weapon_", 7 ) || !strcmp( name, "weaponbox" );
+	return !strncmp( name, "item_", 5 ) || !strncmp( name, "ammo_", 5 ) || !strncmp( name, "weapon_", 7 ) || !strcmp( name, "weaponbox" );
 }
 
 static BOOL VR_IsCharger( CBaseEntity *ent )
