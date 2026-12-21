@@ -2582,6 +2582,18 @@ void CBasePlayer::VR_TouchWorld( void )
 	if( pick_cvar )
 		pick_cvar->value = pick ? (float)ENTINDEX( pick->edict()) : 0.0f;
 
+	// said when a hand locks on to a pickup (the outline) or leaves it, to find out why one doesn't glow
+	{
+		static CBaseEntity *last_pick;
+
+		if( pick != last_pick )
+		{
+			if( pick )
+				ALERT( at_aiconsole, "VR: hand locked on to %s (entity %d, %.1f units away)\n", STRING( pick->pev->classname ), ENTINDEX( pick->edict()), pick_distance );
+			last_pick = pick;
+		}
+	}
+
 	VR_ApplyPushes( this, haptic );
 	VR_MoveCrates( flags, touch, tracked, crates, crate_count );
 	VR_ScanRetina( nearby, count );
