@@ -1065,6 +1065,22 @@ BOOL VR_PushableDrag( CBaseEntity *ent, const Vector &move, int hands )
 
 	if( length > limit )
 		v = v * ( limit / length );
+	// what the push did to it, to find a crate that won't move (once a half second)
+	static float log_time;
+
+	if( length >= 1.0f && gpGlobals->time - log_time > 0.5f )
+	{
+		edict_t *ground = crate->pev->groundentity;
+
+		log_time = gpGlobals->time;
+		ALERT( at_aiconsole, "VR: pushing %s %s: want %.0f u/s (limit %.0f), velocity was %.0f %.0f %.0f, at %.0f %.0f %.0f, %s, on %s %s\n",
+			STRING( crate->pev->classname ), STRING( crate->pev->targetname ), length, limit,
+			crate->pev->velocity.x, crate->pev->velocity.y, crate->pev->velocity.z,
+			crate->pev->origin.x, crate->pev->origin.y, crate->pev->origin.z,
+			FBitSet( crate->pev->flags, FL_ONGROUND ) ? "on the ground" : "in the air",
+			ground ? STRING( ground->v.classname ) : "nothing", ground ? STRING( ground->v.targetname ) : "" );
+	}
+
 	crate->pev->velocity.x = v.x;
 	crate->pev->velocity.y = v.y;
 
