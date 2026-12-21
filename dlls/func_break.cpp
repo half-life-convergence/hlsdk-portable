@@ -787,7 +787,9 @@ public:
 	virtual int Save( CSave &save );
 	virtual int Restore( CRestore &restore );
 
-	inline float MaxSpeed( void ) { return m_maxSpeed; }
+	// 0 comes back from older saves (made before the value was kept): the key's
+	// friction is gone by then, so a heavy crate's speed stands in
+	inline float MaxSpeed( void ) { return m_maxSpeed > 0.0f ? m_maxSpeed : 180.0f; }
 
 	// breakables use an overridden takedamage
 	virtual int TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType );
