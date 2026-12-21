@@ -55,6 +55,7 @@ playermove_t *pmove = NULL;
 #define VR_CMDF_GRABLADDERS	2 // ladders hold the player only while a hand grips one (no walking onto them)
 #define VR_CMDF_CLIMB		4 // a hand grips a ladder: impact_position is the climb move, see PM_ClimbMove
 #define VR_CMDF_LEVELSWIM	8 // swimming ignores the command's pitch: forward/side are level, upmove is up (see PM_WaterMove)
+#define VR_CMDF_SNAP		16 // with VR_CMDF_CLIMB: the move goes through solids, off a ladder to a landing that's free
 #define VEC_DUCK_HULL_MIN	-18
 #define VEC_DUCK_HULL_MAX	18
 #define VEC_DUCK_VIEW		12
@@ -3260,6 +3261,14 @@ static void PM_ClimbMove( void )
 
 	VectorCopy( pmove->origin, start );
 	VectorAdd( start, delta, end );
+
+	// snapping to a ladder's exit: a straight line, whatever is between
+	if( pmove->cmd.impact_index & VR_CMDF_SNAP )
+	{
+		VectorCopy( end, pmove->origin );
+		return;
+	}
+
 	trace = pmove->PM_PlayerTrace( start, end, PM_NORMAL, -1 );
 	if( trace.startsolid || trace.allsolid )
 		return; // stuck already, leave it to PM_CheckStuck
@@ -3314,7 +3323,9 @@ void PM_PlayerMove( qboolean server )
 	}
 
 	// Always try and unstick us unless we are in NOCLIP mode
-	if( pmove->movetype != MOVETYPE_NOCLIP && pmove->movetype != MOVETYPE_NONE )
+	// (a snap off a ladder passes through solids on the way)
+	if( pmove->movetype != MOVETYPE_NOCLIP && pmove->movetype != MOVETYPE_NONE
+		&& !( pmove->cmd.impact_index & VR_CMDF_SNAP ))
 	{
 		if( PM_CheckStuck() )
 		{
