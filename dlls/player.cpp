@@ -2513,7 +2513,19 @@ void CBasePlayer::VR_TouchWorld( void )
 			{
 				if( charger != nearby[i] )
 				{
+					static CBaseEntity *logged;
+					static float logged_time;
+
 					charger = nearby[i];
+					// said when a hand lands on one and every few seconds, for a charger that does nothing
+					if( logged != charger || gpGlobals->time - logged_time > 3.0f || gpGlobals->time < logged_time )
+					{
+						logged = charger;
+						logged_time = gpGlobals->time;
+						ALERT( at_aiconsole, "VR: the %s hand is on %s: health %.0f of %.0f, armor %.0f, suit %s, juice-state frame %.0f\n", h ? "right" : "left",
+							STRING( charger->pev->classname ), pev->health, pev->max_health, pev->armorvalue,
+							FBitSet( pev->weapons, 1 << WEAPON_SUIT ) ? "yes" : "NO", charger->pev->frame );
+					}
 					charger->Use( this, this, USE_SET, 1 );
 				}
 				charging |= 4 << h;
