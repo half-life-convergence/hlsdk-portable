@@ -131,6 +131,7 @@ public:
 	void _cdecl UserCmd_NextWeapon( void );
 	void _cdecl UserCmd_PrevWeapon( void );
 	void _cdecl UserCmd_VRNextWeapon( void );
+	void _cdecl UserCmd_VRSelectWeapon( void );
 
 private:
 	float m_fFade;

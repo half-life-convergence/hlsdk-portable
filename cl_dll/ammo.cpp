@@ -233,6 +233,7 @@ DECLARE_MESSAGE( m_Ammo, HideWeapon )	// hides the weapon, ammo, and crosshair d
 DECLARE_MESSAGE( m_Ammo, ItemPickup )
 
 DECLARE_COMMAND( m_Ammo, VRNextWeapon )
+DECLARE_COMMAND( m_Ammo, VRSelectWeapon )
 DECLARE_COMMAND( m_Ammo, Slot1 )
 DECLARE_COMMAND( m_Ammo, Slot2 )
 DECLARE_COMMAND( m_Ammo, Slot3 )
@@ -279,6 +280,7 @@ int CHudAmmo::Init( void )
 	HOOK_COMMAND( "invnext", NextWeapon );
 	HOOK_COMMAND( "invprev", PrevWeapon );
 	HOOK_COMMAND( "vr_nextweapon", VRNextWeapon );
+	HOOK_COMMAND( "vr_selectweapon", VRSelectWeapon );
 
 	Reset();
 
@@ -342,6 +344,29 @@ int CHudAmmo::VidInit( void )
 	return 1;
 }
 
+// Half-Life: Convergence VR: the weapon wheel shows the weapons that are out
+// of ammo in red, like the menu here. The engine reads a bit per weapon id
+// from vr_noammo (only its value, so no string is made). The desktop engine
+// has no such cvar.
+static void VR_PublishNoAmmo( void )
+{
+	static cvar_t *noammo;
+	int bits = 0;
+
+	if( !noammo && !( noammo = gEngfuncs.pfnGetCvarPointer( "vr_noammo" ) ) )
+		return;
+
+	for( int i = 1; i < MAX_WEAPONS; i++ )
+	{
+		WEAPON *p = gWR.GetWeapon( i );
+
+		if( p->iId && ( gHUD.m_iWeaponBits & ( 1 << p->iId ) ) && !gWR.HasAmmo( p ) )
+			bits |= 1 << p->iId;
+	}
+
+	noammo->value = bits;
+}
+
 //
 // Think:
 //  Used for selection of weapon menu item.
@@ -368,6 +393,8 @@ void CHudAmmo::Think( void )
 			}
 		}
 	}
+
+	VR_PublishNoAmmo();
 
 	if( !gpActiveSel )
 		return;
@@ -824,6 +851,38 @@ void CHudAmmo::UserCmd_VRNextWeapon( void )
 	}
 
 	gpLastSel = gpActiveSel;
+	gpActiveSel = NULL;
+}
+
+// Half-Life: Convergence VR: "vr_selectweapon <id>", the engine's weapon
+// wheel. Takes that weapon at once, if the player has it and it has ammo.
+void CHudAmmo::UserCmd_VRSelectWeapon( void )
+{
+	if( gHUD.m_fPlayerDead || ( gHUD.m_iHideHUDDisplay & ( HIDEHUD_WEAPONS | HIDEHUD_ALL ) ) )
+		return;
+
+	const int id = atoi( gEngfuncs.Cmd_Argv( 1 ) );
+
+	if( id <= 0 || id >= MAX_WEAPONS || !( gHUD.m_iWeaponBits & ( 1 << id ) ) )
+		return;
+
+	WEAPON *p = gWR.GetWeapon( id );
+
+	if( !p->iId || p == m_pWeapon )
+		return;
+
+	if( !gWR.HasAmmo( p ) )
+	{
+		PlaySound( "common/wpn_denyselect.wav", 1 );
+		return;
+	}
+
+	gEngfuncs.Con_DPrintf( "VR: selecting %s\n", p->szName );
+	ServerCmd( p->szName );
+	g_weaponselect = p->iId;
+	PlaySound( "common/wpn_select.wav", 1 );
+
+	gpLastSel = p;
 	gpActiveSel = NULL;
 }
 
